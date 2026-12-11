@@ -1,36 +1,83 @@
 # DataAgent
 
+**English** | [简体中文](README.zh-CN.md)
+
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Impala JDK 8](https://img.shields.io/badge/Impala%20JDBC-JDK%208%20%2F%20Kerberos-orange)](#windows-10-离线内网与-impala-kerberos-部署)
-[![Tests](https://img.shields.io/badge/Tests-37%20Passed-brightgreen)](#开发与测试)
+[![Release v0.3.0](https://img.shields.io/badge/Release-v0.3.0-blue)](https://github.com/charle94/dataagent/releases/tag/v0.3.0)
+[![Impala JDK 8](https://img.shields.io/badge/Impala%20JDBC-JDK%208%20%2F%20Kerberos-orange)](#air-gapped-windows-10--impala-kerberos)
+[![Tests](https://img.shields.io/badge/Tests-43%20Passed-brightgreen)](#development--testing)
 
-面向企业数仓（Impala Kerberos / DuckDB）与本地数据文件的 **5 工具 Data Agent**，融合 **渐进式业务本体沉淀**、**三源确定性 Join Graph**、**离线受限 Python 建模沙箱（`scikit-learn` / `scipy` / 加密 Excel）** 与 **纯离线 Web 工作台**。
+> **Every Query Builds Your Moat.**
+
+DataAgent is an air-gap-ready enterprise Data Agent built on a **minimalist 5-tool kernel** (`run_sql`, `run_python`, `rg`, `read_file`, `write_file`). Instead of forcing 6 months of upfront semantic modeling, DataAgent answers complex warehouse questions on **Day 1** and continuously compiles verified schemas, business metrics, and real-world SQL pitfalls into a **Git-versioned, human-certified Progressive Ontology**.
 
 ![DataAgent Progressive Ontology Value Proposition](docs/value-proposition.jpg)
 
-### 系统技术架构
+---
 
-![DataAgent Architecture](docs/architecture.jpg)
+## Why DataAgent?
+
+Most Text-to-SQL and enterprise BI agents fail in production for three reasons:
+1. **Massive upfront tax**: Traditional semantic layers require months of manual YAML/DBT modeling before answering a single question.
+2. **Groundhog Day amnesia**: Stateless agents rediscover the same dirty values, broken joins, and domain definitions over and over—burning tokens and time on every turn.
+3. **Uncontrolled hallucinations**: LLMs guess column names, silently misread legacy SQL, or break in locked-down enterprise networks (Kerberos, JDK 8, encrypted Excel files, zero internet access).
+
+DataAgent solves this with a **zero-database, file-first Progressive Ontology** and **deterministic execution guardrails**—no Postgres, no vector DB cluster, no microservices required.
+
+![DataAgent Technical Architecture](docs/architecture.jpg)
 
 ---
 
-## 核心特性
+## Benchmarks (KramaBench `wildfire`)
 
-- **极简 5 工具架构**：`run_sql`、`run_python`、`rg`、`read_file`、`write_file`
-  - **`run_sql`**：只读 SQL 安全护栏（AST 级拦截写操作与危险函数）、自动 `DESCRIBE` 缓存与样例探测（保留 Impala 字段 `comment`）、支持直接导出 `.xlsx` 与 `.csv`。
-  - **`run_python`**：无密钥环境变量的离线受限子进程沙箱，内置 `scikit-learn`、`scipy`、`pandas`、`numpy`、`openpyxl`、`msoffcrypto-tool`、`matplotlib`，支持风控规则/机器学习建模、统计检验、绘图与多 Sheet 格式化 Excel 输出。
-  - **带密码 Excel 读取**：通过 `msoffcrypto-tool` 在内存中解密 `.xlsx`/`.xlsm`（不向磁盘写明文临时文件），预置 `list_excel_sheets(path, password)` 与 `read_excel(path, password)`。
-- **防幻觉与上下文治理**：
-  - **先验结构门禁（Schema-First Gate）**：查询任意表前必须先查阅其 `ontology/` 定义或执行 `DESCRIBE`，杜绝凭空猜字段。
-  - **压缩免疫 `<working_state>` + 无损折叠**：已探查表结构、数据集句柄与历史报错常驻系统状态；大查询结果自动落盘 `outputs/_cache/` 并折叠为紧凑引用，支持 `rg`/`read_file` 随时回查。
-  - **三源确定性 Join Graph**：自动从 `history/` 历史 SQL（AST 抽取）、表样本池标准化重合（识别前导零差异）与同前缀字典表自动发现关联线索。
-- **渐进式业务本体（Progressive Ontology）**：自动把验证过的表结构、口径与踩坑教训（`lessons`）沉淀到 `ontology/drafts/`，严格禁止覆盖已审阅的 `ontology/certified/`。
-- **离线 Web 工作台**：单文件零 CDN 依赖，支持流式思考链、底部实时运行状态动画、工具执行轨迹、生成的 `.png` 图表内联预览、`.xlsx`/`.csv` 一键下载、可视化模型/输出目录配置与「配置向导」模式。
+Evaluated live on `deepseek-flash` (`reasoning_effort: max`) across all 17 locally runnable tabular tasks in KramaBench `wildfire`:
+
+- **Strict Ground-Truth Match**: `15 / 17` (`10 / 11` Hard tasks)
+- **Verified Analytical Accuracy**: **`16 / 17` (94.1%)** *(on `wildfire-hard-18`, DataAgent caught an inverted 0/1 coding bug in NOAA's raw data dictionary and computed the true relationship from the string column)*
+
+### Progressive Ontology Flywheel in Action (`wildfire-hard-16`, Chi-Square Test)
+
+| Stage | Latency | Total Tool Calls | `run_sql` | `run_python` | Gate Blocks | Exact Match (`[6.326, 0.787]`) |
+|---|---:|---:|---:|---:|---:|:---:|
+| Baseline (SQL-only, no ontology) | `105.7s` | — | 20 | 0 | — | Yes |
+| + Sandboxed `run_python` (Cold Start) | `43.7s` | 16 | 10 | 5 | 1 | Yes |
+| **+ Certified Ontology (Warm Start)** | **`10.5s`** | **4** | **1** | **1** | **0** | **Yes** |
+
+> **10× faster end-to-end (`105.7s → 10.5s`)** once a metric is promoted from `drafts/` to `certified/`: the runtime injects verified `[CERTIFIED]` semantics and cached physical column signatures straight into `<working_state>`, eliminating exploratory queries and gate round-trips.
 
 ---
 
-## 快速开始（macOS / Linux）
+## Core Capabilities
+
+- **Progressive Ontology Engine (`src/dataagent/ontology/`)**
+  - **Trust-Tiered Lifecycle**: `_cache/` (L0 physical profiles) → `drafts/` (L1 auto-accumulated drafts) → `certified/` (L2 immutable, human-approved ground truth).
+  - **Merge-on-Write**: Writing to `ontology/drafts/*.yaml` monotonically merges `lessons`, `synonyms`, `relationships`, and `columns`—prior pitfalls are never overwritten, and `formula_hint` SQL is AST-validated as read-only.
+  - **Precedence & Drift Detection**: In-memory `OntologyIndex` enforces strict `certified > draft` precedence and automatically flags `[Schema Drift]` when physical warehouse columns diverge from certified definitions.
+  - **Web UI Governance**: Inspect, edit, and promote any draft to `certified/` in one click (automatically stamping `certified_at` and a 16-char `schema_fingerprint`), with live certified coverage tracking in the sidebar.
+- **Minimalist 5-Tool Kernel**
+  - **`run_sql`**: AST-level read-only SQL guard, O(1) cached `DESCRIBE` with sample profiling (preserving Impala column comments), and direct `.xlsx`/`.csv` export.
+  - **`run_python`**: Secret-stripped offline subprocess sandbox with unified `outputs/` path coordinates and pre-installed `scikit-learn`, `scipy`, `pandas`, `numpy`, `openpyxl`, `msoffcrypto-tool`, and `matplotlib`. Supports ML/risk modeling, statistical testing, inline chart rendering, and formatted multi-sheet Excel export.
+  - **Encrypted Excel Support**: Decrypts password-protected `.xlsx`/`.xlsm` strictly in memory via `msoffcrypto-tool` (zero plaintext temp files on disk) through `list_excel_sheets(path, password)` and `read_excel(path, password)`.
+  - **`rg` / `read_file` / `write_file`**: Confined workspace search over historical SQL (`history/`), ontology YAML, and skills, with strict write protection on `ontology/certified/`.
+- **Anti-Hallucination & Context Engineering**
+  - **Schema-First Grounding Gate**: Blocks blind `SELECT` queries on uninspected tables while auto-grounding tables backed by `[CERTIFIED]` ontology + valid physical cache.
+  - **Deterministic 3-Source Join Graph**: Extracts join keys from `history/` SQL ASTs, normalized sample overlap (catching leading-zero mismatches), and same-prefix dictionary tables.
+  - **Compaction-Immune `<working_state>`**: Pinned schemas, certified metrics, dataset handles, and prior SQL errors survive context compaction; large query outputs fold losslessly to `outputs/_cache/`.
+- **100% Offline Web Workbench**
+  - Single-file frontend with zero CDN dependencies, streaming chain-of-thought, live phase/timer bar, inline PNG chart cards, one-click `.xlsx`/`.csv` downloads, visual model/output settings, and an interactive **Setup Wizard** for Impala/Kerberos.
+
+---
+
+## Quick Start
+
+### Option 1: Pre-built Releases (Zero Setup)
+
+Download directly from **[Releases · v0.3.0](https://github.com/charle94/dataagent/releases/tag/v0.3.0)**:
+- **macOS**: `dataagent-macos.zip` — unzip and double-click the `.command` launcher.
+- **Windows 10 x64 (Air-Gapped)**: `dataagent-win10-portable.zip` — 100% offline portable bundle with embedded Python 3.11.9, JDK 8-compatible `JPype1 1.5.2` (`major=52`), `JayDeBeApi`, and full scientific Python stack.
+
+### Option 2: Run from Source (macOS / Linux)
 
 ```bash
 git clone https://github.com/charle94/dataagent.git
@@ -40,64 +87,63 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 
-# 可选：如需连接 Impala Kerberos（兼容 JDK 8）
+# Optional: Impala Kerberos JDBC support (JDK 8 compatible)
 pip install -e ".[jdbc]"
 
-# 启动本地 Web 工作台（自动打开 http://127.0.0.1:8765）
+# Launch the offline Web UI (opens http://127.0.0.1:8765)
 dataagent web --project . --open
 ```
 
-启动后点击页面右上角「设置」，填入兼容 OpenAI / DeepSeek 协议的 `base_url` 与 `API Key`（仅保存在本地 `.dataagent/secrets.json`，不会写入 `dataagent.yaml`），将本地 CSV / Excel（含加密 Excel）放入 `data/`、历史 SQL 放入 `history/` 即可使用。
+Click **Settings** in the UI to configure any OpenAI- or DeepSeek-compatible `base_url` and `API Key` (stored locally in `.dataagent/secrets.json`, never written to `dataagent.yaml`). Drop CSV/Parquet/Excel files (including password-protected workbooks) into `data/` and legacy SQL scripts into `history/`.
 
 ---
 
-## Windows 10 离线内网与 Impala Kerberos 部署
+## Air-Gapped Windows 10 & Impala Kerberos
 
-内置零安装离线便携包构建脚本（内嵌 Python 3.11.9 + `JPype1 1.5.2` JDK 8 字节码 `major=52` + `JayDeBeApi` + 全套 `sklearn` / `openpyxl` / `msoffcrypto` 二进制轮子）：
+Build a self-contained Windows 10 x64 offline bundle from any machine:
 
 ```bash
 python3 scripts/build_win10_portable.py
 ```
 
-生成的 `dist/dataagent-win10-portable.zip` 拷贝到离线 Windows 10 机器解压即可双击运行，支持在 Web 顶部切换到「配置向导」模式自动扫描 `drivers/` 下的 `ImpalaJDBC42.jar`、`krb5.conf` 与 `.keytab` 并生成配置。
+Copy `dist/dataagent-win10-portable.zip` into your air-gapped Windows 10 environment, unzip, and double-click to launch. Switch to **Setup Wizard** in the top bar to auto-scan `drivers/` for `ImpalaJDBC42.jar`, `krb5.conf`, and `.keytab` files and generate a validated `dataagent.yaml`.
 
 ---
 
-## 评测表现（KramaBench `wildfire`）
-
-在 `deepseek-flash`（`reasoning_effort: max`）下实测 KramaBench `wildfire` 全部 17 道本地可跑纯表题：
-- **基准严格命中**：15 / 17（Hard 题 10 / 11）
-- **实际数据正确率**：**16 / 17（94.1%）**（其中 `wildfire-hard-18` 实测发现 NOAA 原始数据字典将 `dom_strat_ind_75` 的 0/1 编码写反，Agent 依据真实字符串列给出了正确结论）
-- **引入 `run_python` 对比（`wildfire-hard-16` 卡方检验）**：总耗时 `105.7s → 59.3s`（**-43.9%**），SQL 次数 `20 → 11`（**-45.0%**），零报错精确通过 `[6.3260, 0.7872]`。
-
----
-
-## 项目结构
+## Project Structure
 
 ```text
 dataagent/
 ├── docs/
-│   └── architecture.jpg          # 系统架构图
+│   ├── value-proposition.jpg     # Commercial value & Progressive Ontology flywheel
+│   └── architecture.jpg          # System architecture diagram
 ├── src/dataagent/
-│   ├── kernel/                   # 多轮 AgentLoop、流式 LLM 适配、无损折叠 SessionLog
-│   ├── data/                     # DuckDB / Impala Kerberos 连接器、SQL 护栏、Join Graph、加密 Excel I/O
-│   ├── tools/                    # 5 原子工具（run_sql, run_python, rg, read_file, write_file）与沙箱
-│   ├── prompts/                  # 动态工作区与能力系统提示词
-│   ├── static/index.html         # 纯离线 Web 工作台前端
-│   ├── runtime.py                # 门控 Hooks 与 <working_state> 编排
-│   ├── setup_mode.py             # Impala / Kerberos 对话式配置向导
-│   ├── web.py                    # Starlette + Uvicorn 服务
-│   └── cli.py                    # CLI 入口（web / chat / ask / setup / init）
-├── skills/                       # Impala 方言规范与渐进本体沉淀手册
-├── scripts/                      # Windows 10 离线便携包构建脚本
-└── tests/                        # 37 项单元测试（门控、Join Graph、Python 沙箱、加密 Excel、Web API）
+│   ├── kernel/                   # Multi-turn AgentLoop, streaming LLM adapters, lossless SessionLog
+│   ├── ontology/                 # OntologyStore (Merge-on-Write/certify), OntologyIndex, drift & projector
+│   ├── data/                     # DuckDB / Impala Kerberos connectors, SQL guard, Join Graph, Excel I/O
+│   ├── tools/                    # 5 atomic tools (run_sql, run_python, rg, read_file, write_file) & sandbox
+│   ├── prompts/                  # Dynamic workspace & capability system prompt builder
+│   ├── static/index.html         # Zero-CDN offline Web UI with online YAML editor & certification
+│   ├── runtime.py                # Grounding gates, hooks, and <working_state> orchestration
+│   ├── setup_mode.py             # Interactive Impala / Kerberos setup wizard
+│   ├── web.py                    # Starlette + Uvicorn backend & governance APIs
+│   └── cli.py                    # CLI entrypoint (web / chat / ask / setup / init)
+├── skills/                       # Impala dialect rules & progressive ontology playbook
+├── scripts/                      # Windows 10 offline portable bundle builder
+└── tests/                        # 43 unit & E2E tests (ontology, gates, Join Graph, Python sandbox, Web API)
 ```
 
 ---
 
-## 开发与测试
+## Development & Testing
 
 ```bash
 pip install -e ".[dev]"
-pytest -v
+PYTHONPATH=src pytest -v
 ```
+
+---
+
+## License
+
+[MIT](LICENSE)
