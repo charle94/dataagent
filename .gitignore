@@ -1,35 +1,28 @@
+# Python / Virtualenv
 __pycache__/
 *.py[cod]
-*.egg-info/
-.eggs/
-dist/
-build/
+*$py.class
 .venv/
 venv/
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Secrets & Credentials (NEVER commit)
 .env
 .env.*
-*.duckdb
-*.duckdb.wal
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-htmlcov/
+.dataagent/
+*.keytab
+*.pem
+*.key
+*.p12
+*.pfx
 drivers/*.jar
-drivers/*.JAR
-!drivers/README.txt
-ontology/catalog.json
-ontology/ontology.yaml
-pi-data-agent.yaml
-data/
-!examples/sample_data/
-*.zip
-*.tar.gz
-.DS_Store
-jre/
-python/
-wheels/
-offline/
+drivers/*.conf
 
-web-data/
-/tmp/pda-web.log
+# Runtime Caches & Local Outputs
+outputs/
+ontology/_cache/
+.DS_Store
+Thumbs.db

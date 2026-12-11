@@ -1,0 +1,527 @@
+"""Lightweight Starlette + Uvicorn web server for DataAgent (100% offline-ready, SSE streaming)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator, Callable
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
+
+from .config import DEFAULT_CONFIG_NAME, ProjectConfig, load_config, save_config, save_local_secret
+from .data.base import DataConnector
+from .data.factory import open_connector
+from .data.profile_cache import TableProfileCache
+from .kernel.llm import LLMProvider, OpenAICompatLLM
+from .kernel.loop import AgentLoop
+from .kernel.session import SessionLog
+from .ontology import OntologyIndex, OntologyStore, OntologyValidationError
+from .runtime import DataAgent
+from .tools.sandbox import SandboxError
+from .setup_mode import (
+    build_setup_agent,
+    fetch_available_models,
+    infer_model_settings,
+    normalize_base_url,
+)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
+
+
+def _safe_session_id(raw: str | None) -> str:
+    if raw and _SAFE_ID_RE.match(raw):
+        return raw
+    return f"s_{uuid.uuid4().hex[:10]}"
+
+
+def _list_ontology_files(cfg: ProjectConfig) -> dict[str, list[dict[str, str]]]:
+    onto_root = cfg.ontology_path()
+    result: dict[str, list[dict[str, str]]] = {"certified": [], "drafts": []}
+    for bucket in ("certified", "drafts"):
+        sub = onto_root / bucket
+        if not sub.is_dir():
+            continue
+        for p in sorted(sub.rglob("*")):
+            if p.is_file() and p.suffix.lower() in {".yaml", ".yml", ".md"}:
+                result[bucket].append(
+                    {
+                        "name": p.name,
+                        "path": p.relative_to(onto_root).as_posix(),
+                        "bucket": bucket,
+                    }
+                )
+    return result
+
+
+def _count_history_files(cfg: ProjectConfig) -> int:
+    h = cfg.history_path()
+    if not h or not h.is_dir():
+        return 0
+    return sum(1 for p in h.rglob("*") if p.is_file() and not p.name.startswith("."))
+
+
+def _list_sessions(cfg: ProjectConfig) -> list[dict[str, Any]]:
+    sdir = cfg.sessions_path()
+    if not sdir.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for p in sorted(sdir.glob("*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True):
+        sid = p.stem
+        title = "新对话"
+        msg_count = 0
+        try:
+            log = SessionLog(path=p)
+            msg_count = len(log.messages)
+            for m in log.messages:
+                if m.role == "user" and m.content.strip():
+                    title = m.content.strip().splitlines()[0][:40]
+                    break
+        except Exception:
+            pass
+        out.append(
+            {
+                "id": sid,
+                "title": title,
+                "message_count": msg_count,
+                "updated_at": p.stat().st_mtime,
+            }
+        )
+    return out
+
+
+class WebRuntimeState:
+    """Holds shared DataConnector, per-session DataAgent instances, and setup-mode AgentLoops."""
+
+    def __init__(
+        self,
+        cfg: ProjectConfig,
+        conn: DataConnector | None = None,
+        llm_factory: Callable[[ProjectConfig], LLMProvider] | None = None,
+    ):
+        self.cfg = cfg
+        self.root = cfg.root_path()
+        self.conn: DataConnector | None = conn
+        self.conn_error: str | None = None
+        if self.conn is None:
+            try:
+                self.conn = open_connector(cfg)
+            except Exception as e:
+                self.conn_error = str(e)
+        self.llm_factory = llm_factory
+        self.llm: LLMProvider = (
+            llm_factory(cfg) if llm_factory else OpenAICompatLLM(cfg.model)
+        )
+        self.agents: dict[str, DataAgent] = {}
+        self.setup_loops: dict[str, AgentLoop] = {}
+
+    def get_agent(self, session_id: str) -> DataAgent:
+        sid = _safe_session_id(session_id)
+        if sid not in self.agents:
+            if self.conn is None:
+                self.conn = open_connector(self.cfg)
+                self.conn_error = None
+            self.agents[sid] = DataAgent(
+                cfg=self.cfg,
+                conn=self.conn,
+                llm=self.llm,
+                session_id=sid,
+                persist_session=True,
+            )
+        return self.agents[sid]
+
+    def get_setup_loop(self, session_id: str) -> AgentLoop:
+        sid = _safe_session_id(session_id)
+        if sid not in self.setup_loops:
+            self.setup_loops[sid] = build_setup_agent(self.root, self.cfg, llm=self.llm)
+        return self.setup_loops[sid]
+
+    def reload_source(self) -> tuple[bool, list[str], str | None]:
+        """Reload dataagent.yaml and reconnect data source cleanly."""
+        cfg_path = self.root / DEFAULT_CONFIG_NAME
+        if cfg_path.is_file():
+            self.cfg = load_config(path=cfg_path, project_dir=self.root)
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:
+                pass
+            self.conn = None
+        self.agents.clear()
+        try:
+            self.conn = open_connector(self.cfg)
+            tables = self.conn.list_table_names()
+            self.conn_error = None
+            return True, tables, None
+        except Exception as e:
+            self.conn = None
+            self.conn_error = str(e)
+            return False, [], str(e)
+
+    async def reload_llm(self) -> None:
+        old_llm = self.llm
+        self.llm = (
+            self.llm_factory(self.cfg)
+            if self.llm_factory
+            else OpenAICompatLLM(self.cfg.model)
+        )
+        for ag in self.agents.values():
+            ag.llm = self.llm
+            ag.loop.llm = self.llm
+        for sl in self.setup_loops.values():
+            sl.llm = self.llm
+        try:
+            await old_llm.aclose()
+        except Exception:
+            pass
+
+    async def aclose(self) -> None:
+        try:
+            await self.llm.aclose()
+        except Exception:
+            pass
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:
+                pass
+
+
+def create_web_app(
+    cfg: ProjectConfig,
+    conn: DataConnector | None = None,
+    llm_factory: Callable[[ProjectConfig], LLMProvider] | None = None,
+) -> Starlette:
+    state = WebRuntimeState(cfg=cfg, conn=conn, llm_factory=llm_factory)
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await state.aclose()
+
+    async def index(_request: Request) -> Response:
+        html_file = STATIC_DIR / "index.html"
+        if not html_file.is_file():
+            return HTMLResponse("<h1>index.html missing</h1>", status_code=500)
+        return HTMLResponse(html_file.read_text(encoding="utf-8"))
+
+    async def api_status(_request: Request) -> Response:
+        tables: list[str] = []
+        dialect = "disconnected"
+        if state.conn is not None:
+            dialect = state.conn.dialect
+            try:
+                tables = await asyncio.to_thread(state.conn.list_table_names)
+            except Exception as e:
+                state.conn_error = str(e)
+        onto = _list_ontology_files(state.cfg)
+        onto_idx = OntologyIndex(state.cfg.ontology_path())
+        coverage = onto_idx.coverage_stats(set(tables))
+        return JSONResponse(
+            {
+                "dialect": dialect,
+                "conn_error": state.conn_error,
+                "tables": tables,
+                "history_count": _count_history_files(state.cfg),
+                "ontology": {
+                    "certified_count": len(onto["certified"]),
+                    "drafts_count": len(onto["drafts"]),
+                    "coverage": coverage,
+                },
+                "model": {
+                    "base_url": state.cfg.model.base_url,
+                    "model": state.cfg.model.model,
+                    "provider_style": state.cfg.model.provider_style,
+                    "thinking_enabled": state.cfg.model.thinking_enabled,
+                    "reasoning_effort": state.cfg.model.reasoning_effort,
+                    "api_key_env": state.cfg.model.api_key_env,
+                    "has_api_key": bool(state.cfg.model.resolve_api_key()),
+                },
+                "workspace": {
+                    "project_dir": str(state.cfg.root_path()),
+                    "outputs_dir": state.cfg.outputs_dir,
+                    "outputs_path": str(state.cfg.outputs_path()),
+                },
+            }
+        )
+
+    async def api_source_reload(_request: Request) -> Response:
+        ok, tables, err = await asyncio.to_thread(state.reload_source)
+        return JSONResponse(
+            {
+                "ok": ok,
+                "dialect": state.conn.dialect if state.conn else "disconnected",
+                "tables": tables,
+                "error": err,
+            },
+            status_code=200 if ok else 400,
+        )
+
+    async def api_models(request: Request) -> Response:
+        body = await request.json()
+        base_url = normalize_base_url(str(body.get("base_url") or state.cfg.model.base_url))
+        api_key = (body.get("api_key") or "").strip() or state.cfg.model.resolve_api_key()
+        try:
+            models = await asyncio.to_thread(fetch_available_models, base_url, api_key)
+            return JSONResponse({"base_url": base_url, "models": models})
+        except Exception as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    async def api_update_model(request: Request) -> Response:
+        body = await request.json()
+        base_url = normalize_base_url(str(body.get("base_url") or state.cfg.model.base_url))
+        model_id = str(body.get("model") or state.cfg.model.model).strip()
+        if not base_url or not model_id:
+            return JSONResponse({"error": "base_url 和 model 不能为空"}, status_code=400)
+
+        inferred = infer_model_settings(base_url, model_id)
+        provider_style = body.get("provider_style") or inferred["provider_style"]
+        thinking_enabled = (
+            bool(body["thinking_enabled"])
+            if "thinking_enabled" in body and body["thinking_enabled"] is not None
+            else inferred["thinking_enabled"]
+        )
+        reasoning_effort = (
+            body["reasoning_effort"]
+            if "reasoning_effort" in body
+            else inferred["reasoning_effort"]
+        )
+        if not thinking_enabled:
+            reasoning_effort = None
+
+        api_key = (body.get("api_key") or "").strip()
+        state.cfg.model.base_url = base_url
+        state.cfg.model.model = model_id
+        state.cfg.model.provider_style = provider_style
+        state.cfg.model.thinking_enabled = thinking_enabled
+        state.cfg.model.reasoning_effort = reasoning_effort
+        state.cfg.model.api_key_env = inferred["api_key_env"]
+        state.cfg.model.api_key = None
+
+        if api_key:
+            save_local_secret(state.root, state.cfg.model.api_key_env, api_key)
+
+        new_outputs_dir = (body.get("outputs_dir") or "").strip()
+        if new_outputs_dir and new_outputs_dir != state.cfg.outputs_dir:
+            state.cfg.outputs_dir = new_outputs_dir
+            state.cfg.outputs_path().mkdir(parents=True, exist_ok=True)
+            state.agents.clear()
+
+        cfg_path = state.root / DEFAULT_CONFIG_NAME
+        orig_dir = state.cfg.project_dir
+        state.cfg.project_dir = "."
+        save_config(state.cfg, cfg_path)
+        state.cfg.project_dir = orig_dir
+
+        await state.reload_llm()
+        return JSONResponse(
+            {
+                "ok": True,
+                "model": {
+                    "base_url": state.cfg.model.base_url,
+                    "model": state.cfg.model.model,
+                    "provider_style": state.cfg.model.provider_style,
+                    "thinking_enabled": state.cfg.model.thinking_enabled,
+                    "reasoning_effort": state.cfg.model.reasoning_effort,
+                    "has_api_key": bool(state.cfg.model.resolve_api_key()),
+                },
+            }
+        )
+
+    async def api_sessions_list(_request: Request) -> Response:
+        return JSONResponse({"sessions": _list_sessions(state.cfg)})
+
+    async def api_sessions_create(_request: Request) -> Response:
+        sid = f"s_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+        return JSONResponse({"id": sid})
+
+    async def api_session_get(request: Request) -> Response:
+        sid = _safe_session_id(request.path_params.get("session_id"))
+        path = state.cfg.sessions_path() / f"{sid}.jsonl"
+        if not path.is_file():
+            return JSONResponse({"id": sid, "messages": []})
+        log = SessionLog(path=path)
+        return JSONResponse(
+            {
+                "id": sid,
+                "messages": [m.model_dump() for m in log.messages],
+            }
+        )
+
+    async def api_session_delete(request: Request) -> Response:
+        sid = _safe_session_id(request.path_params.get("session_id"))
+        if sid in state.agents:
+            state.agents[sid].reset()
+            del state.agents[sid]
+        if sid in state.setup_loops:
+            state.setup_loops[sid].reset()
+            del state.setup_loops[sid]
+        path = state.cfg.sessions_path() / f"{sid}.jsonl"
+        if path.is_file():
+            path.unlink()
+        return JSONResponse({"ok": True})
+
+    async def api_chat_stream(request: Request) -> Response:
+        body = await request.json()
+        message = str(body.get("message") or "").strip()
+        if not message:
+            return JSONResponse({"error": "消息不能为空"}, status_code=400)
+        sid = _safe_session_id(body.get("session_id"))
+        mode = str(body.get("mode") or "chat").strip().lower()
+
+        if mode == "setup":
+            loop = state.get_setup_loop(sid)
+            stream_iter = loop.run_turn(message)
+        else:
+            try:
+                agent = state.get_agent(sid)
+            except Exception as e:
+                return JSONResponse(
+                    {"error": f"数据源未就绪（可先切换到顶部「配置向导」完成 Impala/Kerberos 配置）: {e}"},
+                    status_code=500,
+                )
+            stream_iter = agent.stream(message)
+
+        async def event_gen() -> AsyncIterator[str]:
+            try:
+                async for ev in stream_iter:
+                    payload = json.dumps(
+                        {"type": ev.type, "data": ev.data, "session_id": sid, "mode": mode},
+                        ensure_ascii=False,
+                    )
+                    yield f"data: {payload}\n\n"
+                    # Hot-reload data source automatically after apply_config writes dataagent.yaml
+                    if (
+                        mode == "setup"
+                        and ev.type == "tool_end"
+                        and ev.data.get("tool") == "apply_config"
+                        and not ev.data.get("is_error")
+                    ):
+                        await asyncio.to_thread(state.reload_source)
+            except Exception as e:
+                err = json.dumps({"type": "error", "data": {"error": str(e)}}, ensure_ascii=False)
+                yield f"data: {err}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(
+            event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    async def api_chat_steer(request: Request) -> Response:
+        body = await request.json()
+        sid = _safe_session_id(body.get("session_id"))
+        mode = str(body.get("mode") or "chat").strip().lower()
+        hint = str(body.get("message") or "").strip()
+        if not hint:
+            return JSONResponse({"ok": False})
+        if mode == "setup" and sid in state.setup_loops:
+            state.setup_loops[sid].steer(hint)
+            return JSONResponse({"ok": True})
+        if sid in state.agents:
+            state.agents[sid].loop.steer(hint)
+            return JSONResponse({"ok": True})
+        return JSONResponse({"ok": False})
+
+    async def api_ontology_list(_request: Request) -> Response:
+        return JSONResponse(_list_ontology_files(state.cfg))
+
+    async def api_ontology_file(request: Request) -> Response:
+        rel = (request.query_params.get("path") or "").strip()
+        onto_root = state.cfg.ontology_path().resolve()
+        target = (onto_root / rel).resolve()
+        if not str(target).startswith(str(onto_root)) or not target.is_file():
+            return JSONResponse({"error": "文件不存在或无权访问"}, status_code=404)
+        return JSONResponse({"path": rel, "content": target.read_text(encoding="utf-8", errors="replace")})
+
+    async def api_ontology_save(request: Request) -> Response:
+        body = await request.json()
+        rel = str(body.get("path") or "").strip()
+        content = body.get("content")
+        if not rel or not isinstance(content, str):
+            return JSONResponse({"error": "path 和 content 不能为空"}, status_code=400)
+        dialect = state.conn.dialect if state.conn is not None else "duckdb"
+        store = OntologyStore(state.cfg.ontology_path(), dialect=dialect)
+        try:
+            saved = await asyncio.to_thread(store.save_human_edit, rel, content)
+            rel_out = saved.relative_to(state.cfg.ontology_path().resolve()).as_posix()
+            return JSONResponse({"ok": True, "path": rel_out})
+        except (OntologyValidationError, SandboxError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def api_ontology_certify(request: Request) -> Response:
+        body = await request.json()
+        rel = str(body.get("path") or "").strip()
+        content = body.get("content")
+        if not rel:
+            return JSONResponse({"error": "path 不能为空"}, status_code=400)
+        dialect = state.conn.dialect if state.conn is not None else "duckdb"
+        store = OntologyStore(state.cfg.ontology_path(), dialect=dialect)
+        phys_cols: list[str] | None = None
+        m_tbl = re.search(r"table_([^/]+)\.ya?ml$", rel, re.IGNORECASE)
+        if m_tbl:
+            pc = TableProfileCache(cache_dir=state.cfg.ontology_path() / "_cache")
+            prof = pc.get(m_tbl.group(1))
+            if prof is not None:
+                phys_cols = [col for col, _ in prof.columns]
+        try:
+            _dest, meta = await asyncio.to_thread(
+                store.promote_to_certified,
+                rel,
+                content if isinstance(content, str) else None,
+                phys_cols,
+            )
+            return JSONResponse({"ok": True, **meta})
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except (OntologyValidationError, SandboxError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def api_output_download(request: Request) -> Response:
+        name = (request.path_params.get("filename") or "").replace("\\", "/").lstrip("/")
+        if name.lower().startswith("outputs/"):
+            name = name[len("outputs/"):].lstrip("/")
+        out_root = state.cfg.outputs_path().resolve()
+        target = (out_root / name).resolve()
+        if not str(target).startswith(str(out_root)) or not target.is_file():
+            return JSONResponse({"error": "导出文件不存在"}, status_code=404)
+        force_dl = request.query_params.get("download") == "1"
+        if not force_dl and target.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}:
+            return FileResponse(target)
+        return FileResponse(target, filename=target.name)
+
+    routes = [
+        Route("/", index, methods=["GET"]),
+        Route("/api/status", api_status, methods=["GET"]),
+        Route("/api/source/reload", api_source_reload, methods=["POST"]),
+        Route("/api/models", api_models, methods=["POST"]),
+        Route("/api/config/model", api_update_model, methods=["POST"]),
+        Route("/api/sessions", api_sessions_list, methods=["GET"]),
+        Route("/api/sessions", api_sessions_create, methods=["POST"]),
+        Route("/api/sessions/{session_id}", api_session_get, methods=["GET"]),
+        Route("/api/sessions/{session_id}", api_session_delete, methods=["DELETE"]),
+        Route("/api/chat/stream", api_chat_stream, methods=["POST"]),
+        Route("/api/chat/steer", api_chat_steer, methods=["POST"]),
+        Route("/api/ontology", api_ontology_list, methods=["GET"]),
+        Route("/api/ontology/file", api_ontology_file, methods=["GET"]),
+        Route("/api/ontology/save", api_ontology_save, methods=["POST"]),
+        Route("/api/ontology/certify", api_ontology_certify, methods=["POST"]),
+        Route("/api/outputs/{filename:path}", api_output_download, methods=["GET"]),
+    ]
+    return Starlette(routes=routes, lifespan=lifespan)
