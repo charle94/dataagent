@@ -1,0 +1,21 @@
+{
+  "note": "LLM enrich after prompt/merge improvement (deepseek-flash, reasoning max)",
+  "concepts": [
+    {
+      "name": "客户信息表",
+      "description": "记录银行或金融机构客户的基本信息、所属城市、风险评分及客户等级。"
+    },
+    {
+      "name": "贷款业务表",
+      "description": "记录客户申请的贷款产品、贷款金额、贷款状态及放款日期等信息。"
+    },
+    {
+      "name": "还款记录表",
+      "description": "记录每笔贷款的还款金额、还款日期及是否逾期等还款明细。"
+    }
+  ],
+  "column_meanings_sample": [
+    "customers.客户编号 -> 客户的唯一标识编号",
+    "customers.风险评分 -> 用于评估客户信用风险程度的评分"
+  ]
+}

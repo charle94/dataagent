@@ -1,0 +1,195 @@
+{
+  "session": "7e9658f647ea46eab6238c7a34621b53",
+  "q1": {
+    "progressive": {
+      "retrieved_history": [
+        {
+          "doc_id": "h5",
+          "path": "逾期率口径.sql",
+          "title": "逾期率口径: 【模拟样例】逾期率口径",
+          "score": 0.048915917503966164,
+          "rank": 1,
+          "snippet": "-- 【模拟样例】逾期率口径 -- 口径说明：逾期率 = 逾期贷款笔数 / 全部贷款笔数 -- 逾期定义：loans.贷款状态 = '逾期' -- 涉及表：loans SELECT COUNT(*) FILTER (WHERE 贷款状态 = '逾期') * 1.0 / NULLIF(COUNT(*), 0) AS 逾期率, COUNT(*) FILTER (WHERE 贷款状态 = '逾期') AS 逾期笔数, COUNT(*) AS 贷款总笔数 FROM loans;",
+          "tables": [
+            "loans"
+          ],
+          "algorithm": "rrf"
+        },
+        {
+          "doc_id": "h1",
+          "path": "不良率备注.txt",
+          "title": "不良率备注",
+          "score": 0.048651507139079855,
+          "rank": 2,
+          "snippet": "【模拟样例】不良率 / 逾期率口径备注 不良率在本示例库中近似等同于逾期率： 不良贷款笔数 / 贷款总笔数 其中不良贷款 = 贷款状态为「逾期」的贷款。 注意：真实业务里不良可能包含核销、损失等状态；本样例数据只有 正常/逾期/结清。 关联表：loans；如需客户维度可 join customers。",
+          "tables": [
+            "customers"
+          ],
+          "algorithm": "rrf"
+        },
+        {
+          "doc_id": "h4",
+          "path": "还款逾期标记.sql",
+          "title": "还款逾期标记: 【模拟样例】还款侧逾期标记与金额",
+          "score": 0.047619047619047616,
+          "rank": 3,
+          "snippet": "-- 【模拟样例】还款侧逾期标记与金额 -- 口径说明：payments.是否逾期 = 1 表示该笔还款逾期；还款金额合计用于回款分析 -- 关联：payments.贷款编号 = loans.贷款编号 SELECT p.是否逾期, COUNT(*) AS 还款笔数, SUM(p.还款金额) AS 还款金额合计 FROM payments p JOIN loans l ON p.贷款编号 = l.贷款编号 GROUP BY p.是否逾期;",
+          "tables": [
+            "loans",
+            "payments"
+          ],
+          "algorithm": "rrf"
+        }
+      ],
+      "ontology_hits": [],
+      "candidate_tables": [
+        "customers",
+        "loans",
+        "payments"
+      ],
+      "newly_inferred_tables": [
+        "customers",
+        "loans",
+        "payments"
+      ],
+      "already_inferred_tables": [],
+      "retrieval_algorithm": "rrf",
+      "retrieval_elapsed_ms": 1.0923350000666687,
+      "notes": [
+        "历史代码文档 7 篇，检索算法 rrf",
+        "新推断表: customers, loans, payments"
+      ],
+      "inferred_tables": [
+        "customers",
+        "loans",
+        "payments"
+      ]
+    },
+    "answer": "按现有口径，逾期率按“贷款笔数”计算：\n\n**逾期率 = 贷款状态为“逾期”的贷款笔数 ÷ 全部贷款笔数**\n\n即：\n```sql\nSUM(CASE WHEN \"贷款状态\" = '逾期' THEN 1 ELSE 0 END) * 1.0\n/ COUNT(*)\n```\n\n当前样例数据中：贷款总笔数 10 笔，其中逾期 3 笔，因此逾期率为 **3 ÷ 10 = 30%**。\n\n注意：该口径统计的是贷款笔数占比，分母包含正常、逾期、结清等全部贷款；不是按逾期金额或逾期本金计算。",
+    "sql": "SELECT COUNT(*) AS 贷款总笔数, SUM(CASE WHEN \"贷款状态\" = '逾期' THEN 1 ELSE 0 END) AS 逾期笔数, ROUND(SUM(CASE WHEN \"贷款状态\" = '逾期' THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0), 4) AS 逾期率 FROM \"loans\" LIMIT 100"
+  },
+  "q2": {
+    "progressive": {
+      "retrieved_history": [
+        {
+          "doc_id": "h3",
+          "path": "贷款余额与状态.sql",
+          "title": "贷款余额与状态: 【模拟样例】贷款余额与状态分布",
+          "score": 0.048915917503966164,
+          "rank": 1,
+          "snippet": "-- 【模拟样例】贷款余额与状态分布 -- 口径说明：贷款余额取贷款金额字段合计；按贷款状态分组统计笔数与金额 -- 业务同义词：贷款余额 ≈ 在贷金额；结清不计入余额时需过滤 贷款状态<>'结清'（本样例仍展示全量） SELECT 贷款状态, COUNT(*) AS 笔数, SUM(贷款金额) AS 贷款余额 FROM loans GROUP BY 贷款状态 ORDER BY 贷款余额 DESC;",
+          "tables": [
+            "loans"
+          ],
+          "algorithm": "rrf"
+        },
+        {
+          "doc_id": "h4",
+          "path": "还款逾期标记.sql",
+          "title": "还款逾期标记: 【模拟样例】还款侧逾期标记与金额",
+          "score": 0.04787506400409626,
+          "rank": 2,
+          "snippet": "-- 【模拟样例】还款侧逾期标记与金额 -- 口径说明：payments.是否逾期 = 1 表示该笔还款逾期；还款金额合计用于回款分析 -- 关联：payments.贷款编号 = loans.贷款编号 SELECT p.是否逾期, COUNT(*) AS 还款笔数, SUM(p.还款金额) AS 还款金额合计 FROM payments p JOIN loans l ON p.贷款编号 = l.贷款编号 GROUP BY p.是否逾期;",
+          "tables": [
+            "loans",
+            "payments"
+          ],
+          "algorithm": "rrf"
+        },
+        {
+          "doc_id": "h1",
+          "path": "不良率备注.txt",
+          "title": "不良率备注",
+          "score": 0.047643442622950824,
+          "rank": 3,
+          "snippet": "【模拟样例】不良率 / 逾期率口径备注 不良率在本示例库中近似等同于逾期率： 不良贷款笔数 / 贷款总笔数 其中不良贷款 = 贷款状态为「逾期」的贷款。 注意：真实业务里不良可能包含核销、损失等状态；本样例数据只有 正常/逾期/结清。 关联表：loans；如需客户维度可 join customers。",
+          "tables": [
+            "customers"
+          ],
+          "algorithm": "rrf"
+        },
+        {
+          "doc_id": "h5",
+          "path": "逾期率口径.sql",
+          "title": "逾期率口径: 【模拟样例】逾期率口径",
+          "score": 0.04762704813108039,
+          "rank": 4,
+          "snippet": "-- 【模拟样例】逾期率口径 -- 口径说明：逾期率 = 逾期贷款笔数 / 全部贷款笔数 -- 逾期定义：loans.贷款状态 = '逾期' -- 涉及表：loans SELECT COUNT(*) FILTER (WHERE 贷款状态 = '逾期') * 1.0 / NULLIF(COUNT(*), 0) AS 逾期率, COUNT(*) FILTER (WHERE 贷款状态 = '逾期') AS 逾期笔数, COUNT(*) AS 贷款总笔数 FROM loans;",
+          "tables": [
+            "loans"
+          ],
+          "algorithm": "rrf"
+        },
+        {
+          "doc_id": "h6",
+          "path": "高风险客户贷款.py",
+          "title": "高风险客户贷款",
+          "score": 0.046153846153846156,
+          "rank": 5,
+          "snippet": "# 【模拟样例】高风险客户贷款清单 # 口径说明：风险评分 < 650 视为偏高风险；客户等级为 C 也常作关注名单 # 本文件仅作口径参考，不负责动态拼接 SQL。 SQL = \"\"\" SELECT c.客户编号, c.客户姓名, c.客户等级, c.风险评分, l.贷款编号, l.贷款金额, l.贷款状态 FROM customers c JOIN loans l ON c.客户编号 = l.客户编号 WHERE c.风险评分 < 650 OR c.客户等级 = 'C'…",
+          "tables": [
+            "customers",
+            "loans"
+          ],
+          "algorithm": "rrf"
+        }
+      ],
+      "ontology_hits": [
+        {
+          "kind": "concept",
+          "name": "贷款明细",
+          "score": 12.5,
+          "snippet": "记录每笔贷款的客户归属、产品、金额、状态和放款日期，是贷款与逾期分析的主表。"
+        },
+        {
+          "kind": "metric",
+          "name": "不良率",
+          "score": 9.5,
+          "snippet": "本样例中近似等同于逾期率，即贷款状态为“逾期”的贷款笔数除以贷款总笔数；真实业务可能还包含核销、损失等状态。来源：h1《不良率备注.txt》。（draft，来自历史口径参考）"
+        },
+        {
+          "kind": "metric",
+          "name": "逾期笔数",
+          "score": 8.3125,
+          "snippet": "贷款状态为“逾期”的贷款笔数。来源：h5《逾期率口径.sql》。（draft，来自历史口径参考）"
+        },
+        {
+          "kind": "metric",
+          "name": "逾期率",
+          "score": 7.125,
+          "snippet": "逾期贷款笔数除以全部贷款笔数；逾期定义为 loans.贷款状态 = '逾期'。来源：h5《逾期率口径.sql》。（draft，来自历史口径参考）"
+        },
+        {
+          "kind": "metric",
+          "name": "Loans_贷款金额_sum",
+          "score": 5.9375,
+          "snippet": "Loans 的 贷款金额 合计"
+        }
+      ],
+      "candidate_tables": [
+        "customers",
+        "loans",
+        "payments"
+      ],
+      "newly_inferred_tables": [],
+      "already_inferred_tables": [
+        "customers",
+        "loans",
+        "payments"
+      ],
+      "retrieval_algorithm": "rrf",
+      "retrieval_elapsed_ms": 0.4117520002182573,
+      "notes": [
+        "历史代码文档 7 篇，检索算法 rrf",
+        "涉及表均已推断，跳过本体推断"
+      ],
+      "inferred_tables": [
+        "customers",
+        "loans",
+        "payments"
+      ]
+    },
+    "answer": "按贷款状态统计：\n\n| 贷款状态 | 贷款笔数 | 贷款总金额 |\n|---|---:|---:|\n| 正常 | 6 | 2,490,000 |\n| 逾期 | 3 | 75,000 |\n| 结清 | 1 | 45,000 |\n\n合计 10 笔，贷款总金额 2,610,000（金额单位沿用源表口径）。",
+    "sql": "SELECT \"贷款状态\", COUNT(*) AS \"贷款笔数\", SUM(\"贷款金额\") AS \"贷款总金额\" FROM \"loans\" GROUP BY \"贷款状态\" ORDER BY \"贷款笔数\" DESC, \"贷款状态\" LIMIT 100"
+  }
+}

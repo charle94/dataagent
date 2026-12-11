@@ -1,0 +1,97 @@
+:root {
+  --bg: #0f1419;
+  --panel: #1a2332;
+  --panel2: #243044;
+  --text: #e7ecf3;
+  --muted: #9aa7b8;
+  --accent: #3b82f6;
+  --accent2: #22c55e;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+  --border: #2d3a4d;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text);
+  min-height: 100vh;
+}
+header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 20px; border-bottom: 1px solid var(--border); background: #121a24;
+  position: sticky; top: 0; z-index: 10;
+}
+header h1 { margin: 0; font-size: 18px; font-weight: 650; }
+header .meta { color: var(--muted); font-size: 12px; text-align: right; }
+.layout {
+  display: grid; grid-template-columns: 320px 1fr; gap: 16px; padding: 16px; max-width: 1400px; margin: 0 auto;
+}
+@media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
+.card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px;
+}
+.card h2 { margin: 0 0 10px; font-size: 14px; color: #cbd5e1; text-transform: uppercase; letter-spacing: .04em; }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+button, .btn {
+  background: var(--accent); color: white; border: 0; border-radius: 8px; padding: 8px 12px;
+  cursor: pointer; font-size: 13px;
+}
+button.secondary { background: var(--panel2); border: 1px solid var(--border); }
+button.danger { background: var(--danger); }
+button:disabled { opacity: .55; cursor: not-allowed; }
+input[type=text], textarea, select {
+  width: 100%; background: #0d131b; color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; font-size: 13px;
+}
+textarea { min-height: 72px; resize: vertical; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.muted { color: var(--muted); font-size: 12px; }
+.file-list, .hit-list, .onto-list { list-style: none; padding: 0; margin: 0; max-height: 220px; overflow: auto; }
+.file-list li, .hit-list li, .onto-list li {
+  padding: 8px; border-bottom: 1px solid var(--border); font-size: 12px;
+}
+.pill {
+  display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px;
+  background: #1e3a5f; color: #bfdbfe; margin-right: 4px;
+}
+.pill.ok { background: #14532d; color: #bbf7d0; }
+.pill.warn { background: #78350f; color: #fde68a; }
+.chat {
+  display: flex; flex-direction: column; gap: 10px; min-height: 420px;
+}
+.messages {
+  flex: 1; overflow: auto; max-height: 520px; display: flex; flex-direction: column; gap: 10px;
+  padding-right: 4px;
+}
+.bubble {
+  padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-word;
+}
+.bubble.user { background: #1e3a5f; align-self: flex-end; max-width: 85%; }
+.bubble.bot { background: var(--panel2); align-self: flex-start; max-width: 95%; }
+.sql {
+  font-family: var(--mono); font-size: 12px; background: #0b1220; border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px; overflow: auto; margin-top: 8px;
+}
+table.result {
+  width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px;
+}
+table.result th, table.result td {
+  border: 1px solid var(--border); padding: 6px 8px; text-align: left;
+}
+table.result th { background: #152033; }
+.trace { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.trace li { margin: 2px 0; }
+.status-bar {
+  margin-top: 8px; font-size: 12px; color: var(--muted); min-height: 18px;
+}
+.tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+.tabs button { background: transparent; border: 1px solid var(--border); color: var(--muted); }
+.tabs button.active { background: var(--panel2); color: var(--text); border-color: var(--accent); }
+.hidden { display: none !important; }
+.progress { color: var(--warn); font-size: 12px; }
+
+details.hist-full { margin-top: 4px; }
+details.hist-full summary { cursor: pointer; color: var(--accent); }
+pre.hist-code { white-space: pre; max-height: 420px; }

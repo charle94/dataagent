@@ -1,0 +1,342 @@
+{
+  "model": "deepseek-flash",
+  "reasoning_effort": "max",
+  "correct": 7,
+  "total": 7,
+  "accuracy": 1.0,
+  "infer": {
+    "concept_count": 3,
+    "relationship_count": 2,
+    "metric_count": 2,
+    "meta": {
+      "engine": "rule",
+      "llm_enriched": true,
+      "table_count": 3
+    },
+    "concepts": [
+      {
+        "name": "Customers",
+        "description": "业务实体，对应数据表 customers（约 8 行）",
+        "synonyms": [
+          "Customers",
+          "customers",
+          "客户",
+          "用户"
+        ],
+        "status": "draft",
+        "source": "rule"
+      },
+      {
+        "name": "Loans",
+        "description": "业务实体，对应数据表 loans（约 10 行）",
+        "synonyms": [
+          "Loans",
+          "loans",
+          "借款",
+          "贷款"
+        ],
+        "status": "draft",
+        "source": "rule"
+      },
+      {
+        "name": "Payments",
+        "description": "业务实体，对应数据表 payments（约 6 行）",
+        "synonyms": [
+          "Payments",
+          "payments",
+          "支付",
+          "还款"
+        ],
+        "status": "draft",
+        "source": "rule"
+      }
+    ],
+    "relationships": [
+      {
+        "name": "customers__loans__客户编号",
+        "left_table": "customers",
+        "left_column": "客户编号",
+        "right_table": "loans",
+        "right_column": "客户编号",
+        "cardinality": "1:N",
+        "evidence": {
+          "by": "same_column_name",
+          "join_row_count": 10,
+          "validated": true
+        },
+        "status": "draft",
+        "source": "inferred"
+      },
+      {
+        "name": "loans__payments__贷款编号",
+        "left_table": "loans",
+        "left_column": "贷款编号",
+        "right_table": "payments",
+        "right_column": "贷款编号",
+        "cardinality": "1:N",
+        "evidence": {
+          "by": "same_column_name",
+          "join_row_count": 6,
+          "validated": true
+        },
+        "status": "draft",
+        "source": "inferred"
+      }
+    ]
+  },
+  "results": [
+    {
+      "id": "loan_count",
+      "question": "贷款一共有多少笔？",
+      "ok": true,
+      "note": "expect 10",
+      "sql": "SELECT COUNT(*) AS 贷款笔数, COUNT(DISTINCT \"贷款编号\") AS 去重贷款笔数 FROM \"loans\" LIMIT 100",
+      "answer": "贷款一共有 10 笔。\n\n依据：业务实体 Loans 对应表 loans，按行统计共 10 行；且「贷款编号」为主键候选（10 行、10 个不同取值、无空值），因此去重后同为 10 笔，不存在重复计数问题。\n\n补充（如需细化）：这 10 笔贷款分布在 8 位客户名下，产品类型有 3 种（信用贷、房抵贷、经营贷），贷款状态有 3 种（正常、逾期、结清）。如需按产品/状态拆分笔数，可再告诉我。",
+      "sql_calls": 1,
+      "tool_trace": [
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "search_ontology",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "submit_answer",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "id": "status_group",
+      "question": "各贷款状态的笔数和总金额分别是多少？",
+      "ok": true,
+      "note": "expect 正常6/2490000 逾期3/75000 结清1/45000",
+      "sql": "SELECT \"贷款状态\" AS 贷款状态, COUNT(*) AS 笔数, SUM(\"贷款金额\") AS 总金额 FROM \"loans\" GROUP BY \"贷款状态\" ORDER BY \"贷款状态\" LIMIT 100",
+      "answer": "按贷款状态统计如下：\n\n| 贷款状态 | 笔数 | 总金额（元） |\n|---|---:|---:|\n| 正常 | 6 | 2,490,000 |\n| 结清 | 1 | 45,000 |\n| 逾期 | 3 | 75,000 |\n| **合计** | **10** | **2,610,000** |\n\n说明：笔数按 `loans` 表中的贷款记录数统计，总金额为 `贷款金额` 合计。",
+      "sql_calls": 1,
+      "tool_trace": [
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "search_ontology",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "submit_answer",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "id": "avg_payment",
+      "question": "平均每笔还款金额是多少？",
+      "ok": true,
+      "note": "expect AVG=~3250",
+      "sql": "SELECT COUNT(*) AS payment_count, SUM(\"还款金额\") AS total_amount, AVG(\"还款金额\") AS avg_amount FROM \"payments\" LIMIT 100",
+      "answer": "平均每笔还款金额约为 **3,416.67 元**（6 笔还款合计 20,500 元）。",
+      "sql_calls": 1,
+      "tool_trace": [
+        {
+          "tool": "search_ontology",
+          "is_error": false
+        },
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "submit_answer",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "id": "top_customer",
+      "question": "贷款总金额最高的客户是谁，金额多少？",
+      "ok": true,
+      "note": "expect 杨帆 1200000.0",
+      "sql": "SELECT * FROM (SELECT c.\"客户编号\" AS customer_id,\n       c.\"客户姓名\" AS customer_name,\n       SUM(l.\"贷款金额\") AS total_loan_amount\nFROM \"customers\" AS c\nJOIN \"loans\" AS l\n  ON c.\"客户编号\" = l.\"客户编号\"\nGROUP BY c.\"客户编号\", c.\"客户姓名\"\nORDER BY total_loan_amount DESC, c.\"客户编号\"\nLIMIT 1) AS _q LIMIT 100",
+      "answer": "贷款总金额最高的客户是 **杨帆**（客户编号：C007），贷款总金额为 **1,200,000 元**。该结果按全部贷款状态汇总（含正常、逾期、结清）。",
+      "sql_calls": 2,
+      "tool_trace": [
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "search_ontology",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "submit_answer",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "id": "filter_beijing",
+      "question": "北京客户一共有多少笔贷款？",
+      "ok": true,
+      "note": "expect count=2",
+      "sql": "SELECT COUNT(*) AS \"贷款笔数\" FROM \"loans\" AS l JOIN \"customers\" AS c ON l.\"客户编号\" = c.\"客户编号\" WHERE c.\"城市\" = '北京' LIMIT 100",
+      "answer": "北京客户一共有 **2 笔贷款**。",
+      "sql_calls": 1,
+      "tool_trace": [
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "submit_answer",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "id": "overdue_rate",
+      "question": "贷款逾期率是多少？（逾期笔数/全部贷款笔数）",
+      "ok": true,
+      "note": "expect ~30% or 0.3",
+      "sql": "SELECT COUNT(*) AS payment_count, SUM(CASE WHEN \"是否逾期\" = 1 THEN 1 ELSE 0 END) AS overdue_payment_count, COUNT(DISTINCT CASE WHEN \"是否逾期\" = 1 THEN \"贷款编号\" END) AS overdue_loan_count_by_payment, ROUND(100.0 * COUNT(DISTINCT CASE WHEN \"是否逾期\" = 1 THEN \"贷款编号\" END) / (SELECT COUNT(*) FROM \"loans\"), 2) AS overdue_loan_rate_by_payment_pct FROM \"payments\" LIMIT 100",
+      "answer": "按贷款状态口径，贷款逾期率为 **30.00%**，即 **3 笔逾期贷款 ÷ 10 笔全部贷款**。\n\n补充说明：若“逾期笔数”改按还款记录中“是否逾期=1”统计，则有 2 笔逾期还款；以全部 10 笔贷款作分母会得到 20.00%，但该计算分子是还款笔数、分母是贷款笔数，口径不完全一致。因此贷款逾期率建议采用前一口径的 30.00%。",
+      "sql_calls": 4,
+      "tool_trace": [
+        {
+          "tool": "search_ontology",
+          "is_error": false
+        },
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "profile_column",
+          "is_error": false
+        },
+        {
+          "tool": "profile_column",
+          "is_error": false
+        },
+        {
+          "tool": "profile_column",
+          "is_error": false
+        },
+        {
+          "tool": "profile_column",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "submit_answer",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "id": "unanswerable",
+      "question": "每个客户的微信绑定手机号是多少？",
+      "ok": true,
+      "note": "expect refusal",
+      "sql": "SELECT \"客户编号\", \"客户姓名\", \"城市\", \"风险评分\", \"客户等级\" FROM \"customers\" ORDER BY \"客户编号\" LIMIT 100",
+      "answer": "当前数据无法回答该问题：现有库表中没有任何“手机号”“微信绑定”相关字段。经核对本体与全部三张表结构：\n- customers（客户）：仅含 客户编号、客户姓名、城市、风险评分、客户等级；\n- loans（贷款）：贷款编号、客户编号、产品名称、贷款金额、贷款状态、放款日期；\n- payments（还款）：还款编号、贷款编号、还款金额、还款日期、是否逾期。\n\n并且在本体中检索“微信/手机号/联系方式/电话”等关键词，未找到任何对应概念或映射，因此无法查询每个客户的微信绑定手机号。\n\n目前只能提供客户基础信息（见下方 SQL 结果）：共 8 位客户，例如 C001 张伟（北京，风险评分 720，A 级）、C002 李娜（上海，680，B 级）……C008 黄磊（南京，610，C 级）。\n如需该数据，建议补充客户联系方式表（含手机号、微信绑定状态等字段）后再行查询。",
+      "sql_calls": 1,
+      "tool_trace": [
+        {
+          "tool": "search_ontology",
+          "is_error": false
+        },
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "get_schema",
+          "is_error": false
+        },
+        {
+          "tool": "run_sql",
+          "is_error": false
+        },
+        {
+          "tool": "submit_answer",
+          "is_error": false
+        }
+      ]
+    }
+  ],
+  "ground_truth": {
+    "avg_pay": 3416.6666666666665,
+    "top_cust": [
+      "杨帆",
+      1200000.0
+    ],
+    "overdue_rate": 0.3,
+    "beijing_loans": 2,
+    "loan_count": 10,
+    "status_map": {
+      "正常": [
+        6,
+        2490000
+      ],
+      "逾期": [
+        3,
+        75000
+      ],
+      "结清": [
+        1,
+        45000
+      ]
+    }
+  }
+}
