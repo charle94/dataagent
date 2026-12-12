@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -375,14 +376,33 @@ def create_web_app(
     async def api_chat_stream(request: Request) -> Response:
         body = await request.json()
         message = str(body.get("message") or "").strip()
-        if not message:
-            return JSONResponse({"error": "消息不能为空"}, status_code=400)
+        raw_images = body.get("images") or []
+        images: list[dict[str, str]] = []
+        if isinstance(raw_images, list):
+            for item in raw_images[:4]:
+                if not isinstance(item, dict):
+                    continue
+                data_url = str(item.get("data_url") or "").strip()
+                if not data_url.startswith("data:image/") or ";base64," not in data_url:
+                    continue
+                if len(data_url) > 12 * 1024 * 1024:
+                    return JSONResponse({"error": "单张图片过大（上限约 8MB）"}, status_code=400)
+                images.append(
+                    {
+                        "name": str(item.get("name") or "image.png")[:120],
+                        "data_url": data_url,
+                    }
+                )
+        if not message and not images:
+            return JSONResponse({"error": "消息或图片不能同时为空"}, status_code=400)
+        if not message and images:
+            message = "请识别并分析这张图片中的内容。"
         sid = _safe_session_id(body.get("session_id"))
         mode = str(body.get("mode") or "chat").strip().lower()
 
         if mode == "setup":
             loop = state.get_setup_loop(sid)
-            stream_iter = loop.run_turn(message)
+            stream_iter = loop.run_turn(message, images=images)
         else:
             try:
                 agent = state.get_agent(sid)
@@ -391,7 +411,7 @@ def create_web_app(
                     {"error": f"数据源未就绪（可先切换到顶部「配置向导」完成 Impala/Kerberos 配置）: {e}"},
                     status_code=500,
                 )
-            stream_iter = agent.stream(message)
+            stream_iter = agent.stream(message, images=images)
 
         async def event_gen() -> AsyncIterator[str]:
             try:
@@ -493,6 +513,76 @@ def create_web_app(
         except (OntologyValidationError, SandboxError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
+    async def api_data_upload(request: Request) -> Response:
+        body = await request.json()
+        raw_files = body.get("files") or []
+        if not isinstance(raw_files, list) or not raw_files:
+            return JSONResponse({"error": "未提供要上传的文件"}, status_code=400)
+
+        data_exts = {".csv", ".tsv", ".xlsx", ".xls", ".parquet", ".json", ".jsonl"}
+        sql_exts = {".sql"}
+        uploaded: list[dict[str, str]] = []
+        skipped: list[str] = []
+
+        for item in raw_files[:20]:
+            if not isinstance(item, dict):
+                continue
+            orig_name = Path(str(item.get("name") or "")).name
+            safe_name = re.sub(r"[^\w.\-\u4e00-\u9fff]+", "_", orig_name).strip("._")
+            if not safe_name:
+                continue
+            ext = Path(safe_name).suffix.lower()
+            if ext in data_exts:
+                target_dir = state.cfg.root_path() / "data"
+                for src in state.cfg.sources:
+                    if src.type == "files" and src.paths:
+                        cand = state.cfg.resolve_path(src.paths[0])
+                        if cand is not None and (cand.is_dir() or not cand.suffix):
+                            target_dir = cand
+                            break
+                bucket = "data"
+            elif ext in sql_exts:
+                target_dir = state.cfg.history_path() or (state.cfg.root_path() / "history")
+                bucket = "history"
+            else:
+                skipped.append(orig_name)
+                continue
+
+            b64 = str(item.get("content_base64") or "").strip()
+            if "," in b64 and b64.lower().startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            try:
+                raw_bytes = base64.b64decode(b64, validate=True)
+            except Exception:
+                skipped.append(orig_name)
+                continue
+            if len(raw_bytes) > 50 * 1024 * 1024:
+                return JSONResponse({"error": f"文件 {orig_name} 超过 50MB 限制"}, status_code=400)
+
+            target_dir.mkdir(parents=True, exist_ok=True)
+            dest = (target_dir / safe_name).resolve()
+            if not str(dest).startswith(str(target_dir.resolve())):
+                continue
+            dest.write_bytes(raw_bytes)
+            uploaded.append({"name": safe_name, "target": bucket, "path": f"{bucket}/{safe_name}"})
+
+        if not uploaded:
+            return JSONResponse(
+                {"error": "没有可识别的数据或 SQL 文件（支持 .csv/.xlsx/.parquet/.tsv/.json/.sql）", "skipped": skipped},
+                status_code=400,
+            )
+
+        _ok, tables, conn_err = await asyncio.to_thread(state.reload_source)
+        return JSONResponse(
+            {
+                "ok": True,
+                "uploaded": uploaded,
+                "skipped": skipped,
+                "tables": tables,
+                "conn_error": conn_err,
+            }
+        )
+
     async def api_output_download(request: Request) -> Response:
         name = (request.path_params.get("filename") or "").replace("\\", "/").lstrip("/")
         if name.lower().startswith("outputs/"):
@@ -510,6 +600,7 @@ def create_web_app(
         Route("/", index, methods=["GET"]),
         Route("/api/status", api_status, methods=["GET"]),
         Route("/api/source/reload", api_source_reload, methods=["POST"]),
+        Route("/api/data/upload", api_data_upload, methods=["POST"]),
         Route("/api/models", api_models, methods=["POST"]),
         Route("/api/config/model", api_update_model, methods=["POST"]),
         Route("/api/sessions", api_sessions_list, methods=["GET"]),

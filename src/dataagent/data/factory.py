@@ -12,8 +12,13 @@ from .duckdb_conn import DuckDBConnector
 def open_connector(cfg: ProjectConfig) -> DataConnector:
     root = cfg.root_path()
     if not cfg.sources:
+        paths: list[str] = []
+        data_dir = root / "data"
+        if data_dir.exists():
+            paths.append(str(data_dir))
         sample = root / "examples" / "sample_data"
-        paths = [str(sample)] if sample.exists() else []
+        if sample.exists():
+            paths.append(str(sample))
         return DuckDBConnector(paths=paths, read_only=False)
 
     file_paths: list[str] = []

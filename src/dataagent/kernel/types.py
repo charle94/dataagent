@@ -17,6 +17,7 @@ class ToolCall(BaseModel):
 class Message(BaseModel):
     role: Literal["system", "user", "assistant", "tool"]
     content: str = ""
+    images: list[dict[str, Any]] = Field(default_factory=list)
     reasoning_content: str | None = None
     tool_calls: list[ToolCall] = Field(default_factory=list)
     tool_call_id: str | None = None

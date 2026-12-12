@@ -98,6 +98,11 @@ class SessionLog:
         cutoff_idx = tool_turn_starts[-keep_full_recent_turns]
         projected: list[Message] = []
         for idx, m in enumerate(self.messages):
+            if idx < cutoff_idx and m.role == "user" and m.images:
+                names = ", ".join(str(im.get("name") or "image") for im in m.images)
+                note = f"{m.content}\n[历史图片已折叠: {names}]" if m.content else f"[历史图片已折叠: {names}]"
+                projected.append(m.model_copy(update={"content": note, "images": []}))
+                continue
             if idx < cutoff_idx and m.role == "tool" and not m.is_error and m.tool_name == "run_sql":
                 meta = m.meta or {}
                 if meta.get("is_profile"):

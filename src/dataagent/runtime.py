@@ -63,6 +63,8 @@ class DataAgent:
         self.ontology_index = OntologyIndex(cfg.ontology_path())
         self._last_user_query: str = ""
         self.certified_hits: int = 0
+        self._turn_certified_entries: list[dict[str, str]] = []
+        self._turn_new_drafts: list[str] = []
         self._known_lower: dict[str, str] = {t.lower(): t for t in self.tool_rt.known_tables}
         self.history_joins: list[JoinEdge] = extract_history_joins(
             cfg.history_path(),
@@ -113,11 +115,20 @@ class DataAgent:
             self._last_user_query, self.inspected_tables, max_metrics=3
         )
         cert_candidate_tables: set[str] = set()
+        seen_cert_paths = {x["path"] for x in self._turn_certified_entries}
         for e in m_tables:
             if e.status == "certified":
                 cert_candidate_tables.add(e.name.lower())
+                rel_p = f"certified/table_{e.name}.yaml"
+                if rel_p not in seen_cert_paths:
+                    self._turn_certified_entries.append({"name": e.name, "kind": "table", "path": rel_p})
+                    seen_cert_paths.add(rel_p)
         for m in m_metrics:
             if m.status == "certified":
+                rel_p = f"certified/metric_{m.name}.yaml"
+                if rel_p not in seen_cert_paths:
+                    self._turn_certified_entries.append({"name": m.name, "kind": "metric", "path": rel_p})
+                    seen_cert_paths.add(rel_p)
                 for t in m.tables:
                     cert_candidate_tables.add(t.lower())
         for tbl in sorted(cert_candidate_tables):
@@ -278,6 +289,12 @@ class DataAgent:
                         prof = self.tool_rt.profile_cache.get(raw_tbl)
                         if prof is not None:
                             self.pinned_schemas[raw_tbl] = prof.to_compact_signature()
+            elif tc.name == "write_file":
+                rel_path = str(tc.arguments.get("path") or "").replace("\\", "/").lstrip("./")
+                if rel_path.lower().startswith("ontology/drafts/") and rel_path.lower().endswith((".yaml", ".yml")):
+                    onto_rel = rel_path[len("ontology/"):]
+                    if onto_rel not in self._turn_new_drafts:
+                        self._turn_new_drafts.append(onto_rel)
         else:
             if tc.name == "run_sql":
                 err_line = (result.content or "").splitlines()[0][:160]
@@ -293,19 +310,33 @@ class DataAgent:
             }
         )
 
-    async def stream(self, user_input: str) -> AsyncIterator[AgentEvent]:
+    async def stream(
+        self,
+        user_input: str,
+        images: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[AgentEvent]:
         self._last_user_query = user_input
-        async for ev in self.loop.run_turn(user_input):
+        self._turn_certified_entries = []
+        self._turn_new_drafts = []
+        async for ev in self.loop.run_turn(user_input, images=images):
+            if ev.type == "turn_end":
+                ev.data["certified_hits"] = len(self._turn_certified_entries)
+                ev.data["certified_entries"] = list(self._turn_certified_entries)
+                ev.data["new_drafts"] = list(self._turn_new_drafts)
             yield ev
 
-    async def ask(self, user_input: str) -> dict[str, Any]:
+    async def ask(
+        self,
+        user_input: str,
+        images: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         answer = ""
         events: list[str] = []
         last_sql: str | None = None
         last_dataset_id: str | None = None
         turn_state: dict[str, Any] = {}
 
-        async for ev in self.stream(user_input):
+        async for ev in self.stream(user_input, images=images):
             events.append(ev.type)
             if ev.type == "tool_end" and ev.data.get("tool") == "run_sql" and not ev.data.get("is_error"):
                 meta = ev.data.get("meta") or {}

@@ -86,14 +86,23 @@ class AgentLoop:
         self._steering_queue.clear()
         self._follow_up_queue.clear()
 
-    async def run_turn(self, user_input: str) -> AsyncIterator[AgentEvent]:
+    async def run_turn(
+        self,
+        user_input: str,
+        images: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[AgentEvent]:
         """Run one turn (plus any queued follow_up turns), yielding real-time AgentEvents."""
-        pending_inputs: deque[str] = deque([user_input])
+        pending_inputs: deque[tuple[str, list[dict[str, Any]]]] = deque([(user_input, list(images or []))])
 
         while pending_inputs:
-            current_input = pending_inputs.popleft()
-            self.session.append(Message(role="user", content=current_input))
-            yield self._emit(AgentEvent(type="turn_start", data={"user_input": current_input}))
+            current_input, current_images = pending_inputs.popleft()
+            self.session.append(Message(role="user", content=current_input, images=current_images))
+            yield self._emit(
+                AgentEvent(
+                    type="turn_start",
+                    data={"user_input": current_input, "image_count": len(current_images)},
+                )
+            )
 
             turn_state: dict[str, Any] = {"tool_calls": 0, "sql_calls": 0, "ontology_writes": 0}
 
@@ -310,4 +319,4 @@ class AgentLoop:
                     )
 
             while self._follow_up_queue:
-                pending_inputs.append(self._follow_up_queue.popleft())
+                pending_inputs.append((self._follow_up_queue.popleft(), []))

@@ -37,7 +37,17 @@ def _to_openai_messages(
         out.append({"role": "system", "content": system_prompt})
     for m in messages:
         if m.role == "user":
-            out.append({"role": "user", "content": m.content})
+            if m.images:
+                parts: list[dict[str, Any]] = []
+                if m.content:
+                    parts.append({"type": "text", "text": m.content})
+                for img in m.images:
+                    url = img.get("data_url") or img.get("url")
+                    if url:
+                        parts.append({"type": "image_url", "image_url": {"url": url}})
+                out.append({"role": "user", "content": parts if parts else m.content})
+            else:
+                out.append({"role": "user", "content": m.content})
         elif m.role == "assistant":
             item: dict[str, Any] = {"role": "assistant", "content": m.content or ""}
             if m.reasoning_content is not None:
