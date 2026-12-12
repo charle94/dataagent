@@ -561,6 +561,31 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 .toast-bar.show { opacity: 1; transform: translateY(0); }
 
+
+/* --- Progressive Skills UI --- */
+.mini-chip.skill-off { opacity: 0.48; text-decoration: line-through; }
+.composer-wrap { position: relative; }
+.slash-menu {
+  display: none; position: absolute; left: 18px; right: 18px; bottom: calc(100% - 4px); z-index: 35;
+  max-height: 240px; overflow-y: auto; border-radius: 12px;
+  background: var(--bg); border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(15,23,42,0.16); padding: 6px;
+}
+.slash-menu.open { display: block; }
+.slash-item {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px;
+  border-radius: 8px; cursor: pointer;
+}
+.slash-item:hover, .slash-item.active { background: var(--accent-soft); }
+.slash-name { font-size: 13px; font-weight: 600; color: var(--accent); font-family: ui-monospace, SFMono-Regular, monospace; }
+.slash-desc { font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-hit-bar {
+  display: none; align-items: center; gap: 6px; margin-bottom: 8px;
+  padding: 5px 10px; border-radius: 9px; background: var(--accent-soft);
+  border: 1px solid rgba(37,99,235,0.22); font-size: 12px; color: var(--accent);
+}
+.skill-hit-bar.visible { display: inline-flex; }
+
 </style>
 </head>
 <body>
@@ -582,6 +607,10 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
         <div class="sb-section-title" style="padding:0"><span>本体知识库</span><span id="ontoCount">0</span></div>
         <div class="chip-wrap" id="ontoChips"></div>
       </div>
+      <div>
+        <div class="sb-section-title" style="padding:0"><span>分析技能库</span><span id="skillCount">0</span></div>
+        <div class="chip-wrap" id="skillChips"></div>
+      </div>
     </div>
     <div class="sb-footer">
       <button class="btn-ghost" id="openSettingsBtn">⚙ 模型接口</button>
@@ -592,7 +621,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   <main class="main" id="mainPane">
     <div class="drop-overlay" id="dropOverlay">
       <div>松开即可导入文件</div>
-      <small>CSV / Excel / Parquet / SQL 自动入库 · 图片直接附带给模型识别</small>
+      <small>CSV / Excel / Parquet / SQL 自动入库 · .md / .zip 自动安装技能 · 图片附带给模型识图</small>
     </div>
     <header class="topbar">
       <div class="topbar-left">
@@ -625,9 +654,10 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
         </div>
         <span class="live-elapsed" id="liveElapsed">0.0s</span>
       </div>
+      <div class="slash-menu" id="slashMenu"></div>
       <div class="attach-strip" id="attachStrip"></div>
       <div class="composer">
-        <input type="file" id="fileUploadInput" multiple accept=".csv,.tsv,.xlsx,.xls,.parquet,.json,.jsonl,.sql,image/*" style="display:none" />
+        <input type="file" id="fileUploadInput" multiple accept=".csv,.tsv,.xlsx,.xls,.parquet,.json,.jsonl,.sql,.md,.zip,image/*" style="display:none" />
         <button class="attach-btn" id="attachBtn" title="上传数据/SQL 文件，或添加图片给模型识别（支持拖拽与 Ctrl+V 粘贴截图）">📎</button>
         <textarea id="inputBox" rows="1" placeholder="输入业务数据问题，或直接拖拽数据表 / 粘贴截图（Enter 发送）…"></textarea>
         <button class="steer-btn" id="steerBtn" title="不中断当前执行，立即向模型补充口径或纠偏">中途纠偏</button>
@@ -727,6 +757,9 @@ const state = {
   streaming: false,
   abortCtrl: null,
   pendingImages: [],
+  skills: [],
+  activeSkillModal: null,
+  slashIdx: 0,
   status: null,
   tables: [],
   sessions: [],
@@ -1099,6 +1132,7 @@ function createAssistantMessage() {
   const root = document.createElement('div');
   root.className = 'msg assistant';
   root.innerHTML = `<div class="assistant-wrap">
+    <div class="skill-hit-bar"></div>
     <div class="onto-hit-bar"></div>
     <div class="think-box" style="display:none">
       <div class="think-head"><div class="think-label"><span class="pulse-dot"></span><span class="think-title">思考中…</span></div><span style="font-size:11px;color:var(--text-3)">展开/收起</span></div>
@@ -1259,7 +1293,12 @@ function createAssistantMessage() {
       traceSummary.innerHTML = `<span>⚡ 执行轨迹：${parts.join(' · ')}${errNote}</span><span class="trace-toggle">展开过程 ▾</span>`;
       traceWrap.classList.add('has-summary', 'collapsed');
     },
-    showOntologyMeta(certifiedEntries = [], newDrafts = []) {
+    showOntologyMeta(certifiedEntries = [], newDrafts = [], activeSkill = null) {
+      const skBar = root.querySelector('.skill-hit-bar');
+      if (skBar && activeSkill && activeSkill.name) {
+        skBar.innerHTML = `<span>⚡ 已按技能 SOP 执行：</span><button type="button" class="onto-hit-chip" style="color:var(--accent);border-color:rgba(37,99,235,0.3)" onclick="viewSkill('${escHtml(activeSkill.name)}')">/${escHtml(activeSkill.name)}</button>`;
+        skBar.classList.add('visible');
+      }
       const hitBar = root.querySelector('.onto-hit-bar');
       if (hitBar && certifiedEntries && certifiedEntries.length) {
         const chips = certifiedEntries.map(e =>
@@ -1312,7 +1351,125 @@ async function loadStatus() {
   ).join('') || '<span style="font-size:12px;color:var(--text-3)">暂无表</span>';
 
   await loadOntology();
+  await loadSkills();
 }
+
+
+async function loadSkills() {
+  try {
+    const res = await fetch('/api/skills');
+    const d = await res.json();
+    state.skills = d.skills || [];
+    const enabledCount = state.skills.filter(s => s.enabled).length;
+    const cnt = $('skillCount');
+    if (cnt) cnt.textContent = `${enabledCount}/${state.skills.length}`;
+    const wrap = $('skillChips');
+    if (wrap) {
+      wrap.innerHTML = state.skills.map(s =>
+        `<span class="mini-chip ${s.enabled ? '' : 'skill-off'}" title="${escHtml(s.description)}" onclick="viewSkill('${escHtml(s.name)}')">/${escHtml(s.name)}</span>`
+      ).join('') || '<span style="font-size:12px;color:var(--text-3)">暂无技能</span>';
+    }
+  } catch {}
+}
+
+window.viewSkill = async (name) => {
+  const spec = state.skills.find(s => s.name === name);
+  if (!spec) return;
+  state.activeSkillModal = spec;
+  $('skillModalTitle').textContent = `技能：/${spec.name}`;
+  const badge = $('skillModalBadge');
+  badge.textContent = spec.enabled ? '已启用' : '已停用';
+  badge.className = spec.enabled ? 'pill ok' : 'pill warn';
+  $('skillToggleBtn').textContent = spec.enabled ? '停用技能' : '启用技能';
+  $('skillModalStatus').textContent = '';
+  const res = await fetch(`/api/skills/file?path=${encodeURIComponent(spec.rel_path)}`);
+  const d = await res.json();
+  $('skillModalEditor').value = d.content || '';
+  openModal('skillModal');
+};
+
+$('skillUseBtn').onclick = () => {
+  if (!state.activeSkillModal) return;
+  const box = $('inputBox');
+  box.value = `/${state.activeSkillModal.name} ` + box.value.replace(/^\/[A-Za-z0-9._-]+\s*/, '');
+  autoResize();
+  closeModal('skillModal');
+  box.focus();
+};
+
+$('skillToggleBtn').onclick = async () => {
+  if (!state.activeSkillModal) return;
+  const nextEnabled = !state.activeSkillModal.enabled;
+  const res = await fetch('/api/skills/toggle', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: state.activeSkillModal.name, enabled: nextEnabled }),
+  });
+  const d = await res.json();
+  if (res.ok && d.skill) {
+    state.activeSkillModal = d.skill;
+    await loadSkills();
+    $('skillModalBadge').textContent = d.skill.enabled ? '已启用' : '已停用';
+    $('skillModalBadge').className = d.skill.enabled ? 'pill ok' : 'pill warn';
+    $('skillToggleBtn').textContent = d.skill.enabled ? '停用技能' : '启用技能';
+    showToast(d.skill.enabled ? `已启用技能 /${d.skill.name}` : `已停用技能 /${d.skill.name}`);
+  }
+};
+
+$('skillSaveBtn').onclick = async () => {
+  if (!state.activeSkillModal) return;
+  const st = $('skillModalStatus');
+  st.className = 'status-msg';
+  st.textContent = '正在保存…';
+  const res = await fetch('/api/skills/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: state.activeSkillModal.rel_path, content: $('skillModalEditor').value }),
+  });
+  const d = await res.json();
+  if (!res.ok) {
+    st.className = 'status-msg err';
+    st.textContent = d.error || '保存失败';
+    return;
+  }
+  st.className = 'status-msg ok';
+  st.textContent = '已保存并即时生效';
+  await loadSkills();
+};
+
+function getFilteredSlashSkills() {
+  const val = $('inputBox').value || '';
+  if (!val.startsWith('/') || /\s/.test(val)) return [];
+  const q = val.slice(1).toLowerCase();
+  return state.skills.filter(s => s.enabled && (s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q)));
+}
+
+function renderSlashMenu() {
+  const menu = $('slashMenu');
+  if (!menu) return;
+  const items = getFilteredSlashSkills();
+  if (!items.length || state.streaming || state.mode === 'setup') {
+    menu.classList.remove('open');
+    menu.innerHTML = '';
+    return;
+  }
+  state.slashIdx = Math.max(0, Math.min(state.slashIdx, items.length - 1));
+  menu.innerHTML = items.map((s, idx) => `
+    <div class="slash-item ${idx === state.slashIdx ? 'active' : ''}" onmousedown="event.preventDefault();pickSlashSkill('${escHtml(s.name)}')">
+      <span class="slash-name">/${escHtml(s.name)}</span>
+      <span class="slash-desc">${escHtml(s.description)}</span>
+    </div>
+  `).join('');
+  menu.classList.add('open');
+}
+
+window.pickSlashSkill = (name) => {
+  const box = $('inputBox');
+  box.value = `/${name} `;
+  autoResize();
+  $('slashMenu').classList.remove('open');
+  box.focus();
+};
 
 async function testSourceConnection() {
   const btn = $('testSourceBtn');
@@ -1555,7 +1712,7 @@ async function handleSelectedFiles(fileList) {
   if (!files.length) return;
   const imgFiles = [];
   const dataFiles = [];
-  const dataExts = ['.csv', '.tsv', '.xlsx', '.xls', '.parquet', '.json', '.jsonl', '.sql'];
+  const dataExts = ['.csv', '.tsv', '.xlsx', '.xls', '.parquet', '.json', '.jsonl', '.sql', '.md', '.zip'];
 
   for (const f of files) {
     const low = (f.name || '').toLowerCase();
@@ -1606,7 +1763,11 @@ async function handleSelectedFiles(fileList) {
       if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
       await loadStatus();
       const names = (d.uploaded || []).map(x => x.name).join('、');
-      showToast(`✓ 已导入 ${names}（当前共 ${(d.tables || []).length} 张表）`, 4000);
+      if (d.installed_skills && d.installed_skills.length) {
+        showToast(`✓ 已安装技能：${d.installed_skills.map(x => '/' + x).join('、')}`, 4000);
+      } else {
+        showToast(`✓ 已导入 ${names}（当前共 ${(d.tables || []).length} 张表）`, 4000);
+      }
     } catch (err) {
       showToast(`导入失败：${err.message}`, 4500);
     }
@@ -1709,7 +1870,7 @@ async function sendMessage() {
           asst.finishReasoning();
           const sec = ((Date.now() - streamStartTs) / 1000).toFixed(1);
           asst.collapseTrace(sec);
-          asst.showOntologyMeta(d.certified_entries || [], d.new_drafts || []);
+          asst.showOntologyMeta(d.certified_entries || [], d.new_drafts || [], d.active_skill || null);
         }
       }
     }
@@ -1834,8 +1995,20 @@ function autoResize() {
   box.style.height = 'auto';
   box.style.height = Math.min(box.scrollHeight, 180) + 'px';
 }
-$('inputBox').addEventListener('input', autoResize);
+$('inputBox').addEventListener('input', () => { autoResize(); state.slashIdx = 0; renderSlashMenu(); });
 $('inputBox').addEventListener('keydown', (e) => {
+  const menu = $('slashMenu');
+  if (menu && menu.classList.contains('open')) {
+    const items = getFilteredSlashSkills();
+    if (e.key === 'ArrowDown') { e.preventDefault(); state.slashIdx = (state.slashIdx + 1) % items.length; renderSlashMenu(); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); state.slashIdx = (state.slashIdx - 1 + items.length) % items.length; renderSlashMenu(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); menu.classList.remove('open'); return; }
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && items[state.slashIdx]) {
+      e.preventDefault();
+      pickSlashSkill(items[state.slashIdx].name);
+      return;
+    }
+  }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     sendMessage();
@@ -1919,6 +2092,32 @@ if (localStorage.getItem('da_theme') === 'dark') {
   }
 })();
 </script>
+<!-- Skill Viewer / Editor Modal -->
+<div class="modal-backdrop" id="skillModal">
+  <div class="modal" style="max-width:720px">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:8px">
+        <span id="skillModalTitle">技能详情</span>
+        <span class="pill" id="skillModalBadge">已启用</span>
+      </div>
+      <button class="icon-btn" onclick="closeModal('skillModal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <textarea id="skillModalEditor" rows="16" style="width:100%;font-family:ui-monospace,SFMono-Regular,monospace;font-size:12.5px;line-height:1.55;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft);color:var(--text);resize:vertical"></textarea>
+      <div class="status-msg" id="skillModalStatus" style="margin-top:8px"></div>
+    </div>
+    <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div style="display:flex;gap:8px">
+        <button class="btn-ghost" id="skillUseBtn">插入 /技能名</button>
+        <button class="btn-ghost" id="skillToggleBtn">停用技能</button>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn-ghost" onclick="closeModal('skillModal')">关闭</button>
+        <button class="btn-primary" id="skillSaveBtn">保存修改</button>
+      </div>
+    </div>
+  </div>
+</div>
 <div class="toast-bar" id="toastBar"></div>
 </body>
 </html>

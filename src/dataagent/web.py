@@ -27,6 +27,7 @@ from .kernel.loop import AgentLoop
 from .kernel.session import SessionLog
 from .ontology import OntologyIndex, OntologyStore, OntologyValidationError
 from .runtime import DataAgent
+from .skills import SkillRegistry
 from .tools.sandbox import SandboxError
 from .setup_mode import (
     build_setup_agent,
@@ -513,6 +514,44 @@ def create_web_app(
         except (OntologyValidationError, SandboxError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
+    async def api_skills_list(_request: Request) -> Response:
+        reg = SkillRegistry(state.cfg.skills_path(), state.cfg.root_path())
+        return JSONResponse({"skills": [s.to_dict() for s in reg.list_skills(include_disabled=True)]})
+
+    async def api_skills_file(request: Request) -> Response:
+        rel = (request.query_params.get("path") or "").strip()
+        reg = SkillRegistry(state.cfg.skills_path(), state.cfg.root_path())
+        try:
+            content = reg.read_raw(rel)
+            return JSONResponse({"path": rel, "content": content})
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+
+    async def api_skills_save(request: Request) -> Response:
+        body = await request.json()
+        rel = str(body.get("path") or "").strip()
+        content = body.get("content")
+        if not rel or not isinstance(content, str):
+            return JSONResponse({"error": "path 和 content 不能为空"}, status_code=400)
+        reg = SkillRegistry(state.cfg.skills_path(), state.cfg.root_path())
+        try:
+            saved = reg.save_skill_content(rel, content)
+            rel_out = saved.relative_to(reg.skills_dir).as_posix()
+            return JSONResponse({"ok": True, "path": rel_out})
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def api_skills_toggle(request: Request) -> Response:
+        body = await request.json()
+        name = str(body.get("name") or "").strip()
+        enabled = bool(body.get("enabled", True))
+        reg = SkillRegistry(state.cfg.skills_path(), state.cfg.root_path())
+        try:
+            spec = reg.set_enabled(name, enabled)
+            return JSONResponse({"ok": True, "skill": spec.to_dict()})
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+
     async def api_data_upload(request: Request) -> Response:
         body = await request.json()
         raw_files = body.get("files") or []
@@ -521,8 +560,11 @@ def create_web_app(
 
         data_exts = {".csv", ".tsv", ".xlsx", ".xls", ".parquet", ".json", ".jsonl"}
         sql_exts = {".sql"}
+        skill_exts = {".md", ".zip"}
         uploaded: list[dict[str, str]] = []
+        installed_skills: list[str] = []
         skipped: list[str] = []
+        need_reload = False
 
         for item in raw_files[:20]:
             if not isinstance(item, dict):
@@ -532,21 +574,6 @@ def create_web_app(
             if not safe_name:
                 continue
             ext = Path(safe_name).suffix.lower()
-            if ext in data_exts:
-                target_dir = state.cfg.root_path() / "data"
-                for src in state.cfg.sources:
-                    if src.type == "files" and src.paths:
-                        cand = state.cfg.resolve_path(src.paths[0])
-                        if cand is not None and (cand.is_dir() or not cand.suffix):
-                            target_dir = cand
-                            break
-                bucket = "data"
-            elif ext in sql_exts:
-                target_dir = state.cfg.history_path() or (state.cfg.root_path() / "history")
-                bucket = "history"
-            else:
-                skipped.append(orig_name)
-                continue
 
             b64 = str(item.get("content_base64") or "").strip()
             if "," in b64 and b64.lower().startswith("data:"):
@@ -559,6 +586,34 @@ def create_web_app(
             if len(raw_bytes) > 50 * 1024 * 1024:
                 return JSONResponse({"error": f"文件 {orig_name} 超过 50MB 限制"}, status_code=400)
 
+            if ext in skill_exts:
+                reg = SkillRegistry(state.cfg.skills_path(), state.cfg.root_path())
+                try:
+                    names = reg.install_from_bytes(safe_name, raw_bytes)
+                    installed_skills.extend(names)
+                    uploaded.append({"name": safe_name, "target": "skills", "path": f"skills/{safe_name}"})
+                except ValueError as exc:
+                    return JSONResponse({"error": str(exc)}, status_code=400)
+                continue
+
+            if ext in data_exts:
+                target_dir = state.cfg.root_path() / "data"
+                for src in state.cfg.sources:
+                    if src.type == "files" and src.paths:
+                        cand = state.cfg.resolve_path(src.paths[0])
+                        if cand is not None and (cand.is_dir() or not cand.suffix):
+                            target_dir = cand
+                            break
+                bucket = "data"
+                need_reload = True
+            elif ext in sql_exts:
+                target_dir = state.cfg.history_path() or (state.cfg.root_path() / "history")
+                bucket = "history"
+                need_reload = True
+            else:
+                skipped.append(orig_name)
+                continue
+
             target_dir.mkdir(parents=True, exist_ok=True)
             dest = (target_dir / safe_name).resolve()
             if not str(dest).startswith(str(target_dir.resolve())):
@@ -568,15 +623,20 @@ def create_web_app(
 
         if not uploaded:
             return JSONResponse(
-                {"error": "没有可识别的数据或 SQL 文件（支持 .csv/.xlsx/.parquet/.tsv/.json/.sql）", "skipped": skipped},
+                {"error": "没有可识别的数据、SQL 或技能文件（支持 .csv/.xlsx/.parquet/.tsv/.json/.sql/.md/.zip）", "skipped": skipped},
                 status_code=400,
             )
 
-        _ok, tables, conn_err = await asyncio.to_thread(state.reload_source)
+        if need_reload:
+            _ok, tables, conn_err = await asyncio.to_thread(state.reload_source)
+        else:
+            tables = state.conn.tables() if state.conn is not None and hasattr(state.conn, "tables") else []
+            conn_err = state.conn_error
         return JSONResponse(
             {
                 "ok": True,
                 "uploaded": uploaded,
+                "installed_skills": installed_skills,
                 "skipped": skipped,
                 "tables": tables,
                 "conn_error": conn_err,
@@ -613,6 +673,10 @@ def create_web_app(
         Route("/api/ontology/file", api_ontology_file, methods=["GET"]),
         Route("/api/ontology/save", api_ontology_save, methods=["POST"]),
         Route("/api/ontology/certify", api_ontology_certify, methods=["POST"]),
+        Route("/api/skills", api_skills_list, methods=["GET"]),
+        Route("/api/skills/file", api_skills_file, methods=["GET"]),
+        Route("/api/skills/save", api_skills_save, methods=["POST"]),
+        Route("/api/skills/toggle", api_skills_toggle, methods=["POST"]),
         Route("/api/outputs/{filename:path}", api_output_download, methods=["GET"]),
     ]
     return Starlette(routes=routes, lifespan=lifespan)

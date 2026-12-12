@@ -23,6 +23,7 @@ from .kernel.session import SessionLog
 from .kernel.types import AgentEvent, ToolCall, ToolResult
 from .ontology import OntologyIndex, OntologyValidationError, project_ontology_context
 from .prompts.playbook import PromptSections, build_system_prompt
+from .skills import SkillRegistry, SkillSpec
 from .tools.core_tools import ToolRuntime, build_core_tools
 
 _DESCRIBE_RE = re.compile(r"^\s*(?:describe|desc)\s+[`\"']?([\w.\-]+)[`\"']?", re.IGNORECASE)
@@ -61,6 +62,8 @@ class DataAgent:
         self.pinned_pitfalls: list[str] = []
         self.ontology_store = self.tool_rt.ontology_store
         self.ontology_index = OntologyIndex(cfg.ontology_path())
+        self.skill_registry = SkillRegistry(cfg.skills_path(), cfg.root_path())
+        self._active_skill: SkillSpec | None = None
         self._last_user_query: str = ""
         self.certified_hits: int = 0
         self._turn_certified_entries: list[dict[str, str]] = []
@@ -182,6 +185,19 @@ class DataAgent:
             self.prompt_sections.set("working_state", "<working_state>\n" + "\n".join(ws_parts) + "\n</working_state>")
         else:
             self.prompt_sections.sections.pop("working_state", None)
+        if self._active_skill is not None:
+            try:
+                body = self.skill_registry.read_body(self._active_skill.name)
+                self.prompt_sections.set(
+                    "active_skill",
+                    f"<active_skill name=\"{self._active_skill.name}\" path=\"skills/{self._active_skill.rel_path}\">\n"
+                    f"用户已显式指定启用技能 `{self._active_skill.name}`，请严格按照以下 SOP 执行（并与已认证本体口径保持一致）：\n\n"
+                    f"{body}\n</active_skill>",
+                )
+            except Exception:
+                self.prompt_sections.sections.pop("active_skill", None)
+        else:
+            self.prompt_sections.sections.pop("active_skill", None)
         return self.prompt_sections.render()
 
     def _before_tool_call(self, tc: ToolCall, turn_state: dict[str, Any]) -> HookDecision:
@@ -315,15 +331,25 @@ class DataAgent:
         user_input: str,
         images: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[AgentEvent]:
-        self._last_user_query = user_input
+        matched_skill, effective_input = self.skill_registry.parse_slash_command(user_input)
+        self._active_skill = matched_skill
+        self._last_user_query = effective_input
         self._turn_certified_entries = []
         self._turn_new_drafts = []
-        async for ev in self.loop.run_turn(user_input, images=images):
-            if ev.type == "turn_end":
-                ev.data["certified_hits"] = len(self._turn_certified_entries)
-                ev.data["certified_entries"] = list(self._turn_certified_entries)
-                ev.data["new_drafts"] = list(self._turn_new_drafts)
-            yield ev
+        try:
+            async for ev in self.loop.run_turn(effective_input, images=images):
+                if ev.type == "turn_end":
+                    ev.data["certified_hits"] = len(self._turn_certified_entries)
+                    ev.data["certified_entries"] = list(self._turn_certified_entries)
+                    ev.data["new_drafts"] = list(self._turn_new_drafts)
+                    if matched_skill is not None:
+                        ev.data["active_skill"] = {
+                            "name": matched_skill.name,
+                            "rel_path": matched_skill.rel_path,
+                        }
+                yield ev
+        finally:
+            self._active_skill = None
 
     async def ask(
         self,

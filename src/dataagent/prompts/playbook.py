@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import ProjectConfig
+from ..skills import SkillRegistry
 
 
 @dataclass
@@ -91,7 +92,8 @@ def build_system_prompt(
 
     ont_files = _list_names(cfg.ontology_path(), limit=20)
     hist_files = _list_names(cfg.history_path(), limit=20)
-    skill_files = [s for s in _list_names(cfg.skills_path(), limit=10) if s != "init_setup.md"]
+    skill_reg = SkillRegistry(cfg.skills_path(), cfg.root_path())
+    skill_catalog = skill_reg.render_catalog_lines(max_items=20)
 
     ws_lines = [
         "# 当前工作区概览",
@@ -100,7 +102,11 @@ def build_system_prompt(
         f"- 可用数据表 ({len(tables)}): {', '.join(tables[:40]) if tables else '（尚未检测到表，可先 run_sql 执行 SHOW TABLES）'}",
         f"- 本体文件 (`ontology/`): {', '.join(ont_files) if ont_files else '（暂无，可在问答中渐进沉淀到 ontology/drafts/）'}",
         f"- 历史代码 (`history/`): {f'{len(hist_files)} 个文件' if hist_files else '（未配置或为空）'}",
-        f"- 操作手册 (`skills/`): {', '.join(skill_files) if skill_files else '（无）'}",
     ]
+    if skill_catalog:
+        ws_lines.append("- 可用分析技能 (`skills/`，若用户问题命中某技能场景，请先用 `read_file` 读取对应路径遵循其 SOP；输入 `/技能名` 时系统已自动加载全文):")
+        ws_lines.extend(skill_catalog)
+    else:
+        ws_lines.append("- 可用分析技能 (`skills/`): （无）")
     ps.set("workspace", "\n".join(ws_lines))
     return ps

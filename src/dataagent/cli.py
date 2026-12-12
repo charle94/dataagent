@@ -139,6 +139,11 @@ def init_cmd(project_dir: str, with_sample: bool) -> None:
             dest = root / "skills" / f.name
             if not dest.exists():
                 shutil.copy2(f, dest)
+        for sub_dir in src_skills.iterdir():
+            if sub_dir.is_dir() and (sub_dir / "SKILL.md").is_file():
+                dest_dir = root / "skills" / sub_dir.name
+                if not dest_dir.exists():
+                    shutil.copytree(sub_dir, dest_dir)
 
     sources = [SourceConfig(type="files", paths=["data"])]
     if with_sample:
