@@ -3,8 +3,8 @@
 [English](README.md) | **简体中文**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Release v0.3.0](https://img.shields.io/badge/Release-v0.3.0-blue)](https://github.com/charle94/dataagent/releases/tag/v0.3.0)
-[![Tests](https://img.shields.io/badge/Tests-43%20Passed-brightgreen)](#实测战绩)
+[![Release v0.3.1](https://img.shields.io/badge/Release-v0.3.1-blue)](https://github.com/charle94/dataagent/releases/tag/v0.3.1)
+[![Tests](https://img.shields.io/badge/Tests-46%20Passed-brightgreen)](#实测战绩)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 > **Every Query Builds Your Moat. 每一次查询，都在沉淀企业专属语义护城河。**  
@@ -22,7 +22,7 @@
 
 ### 方式一：一键发行包（零配置）
 
-前往 **[Releases · v0.3.0](https://github.com/charle94/dataagent/releases/tag/v0.3.0)** 直接下载：
+前往 **[Releases · v0.3.1](https://github.com/charle94/dataagent/releases/tag/v0.3.1)** 直接下载：
 - **macOS（`dataagent-macos.zip`）** —— 解压双击即可启动。
 - **Windows 10 离线便携版（`dataagent-win10-portable.zip`）** —— 100% 断网可用（内置 Python、Impala Kerberos / JDK 8、机器学习与 Excel 套件），解压即跑。
 
@@ -103,7 +103,7 @@ DataAgent 换了一种更轻、复利更强的解法：
 
 ### KramaBench `wildfire` 全量 17 题实测 — **16 / 17（94.1%）**
 
-在 `deepseek-flash` 上端到端实测全部 17 道本地可跑跨表题：**15 / 17 严格命中基准答案**，**16 / 17（94.1%）真实数据正确**（其中 `wildfire-hard-18` 实测抓出 NOAA 官方变量字典将 `0/1` 编码写反，Agent 依据原始数据给出了正确结论），同时配套 **43 / 43 项自动化工程测试全部通过**。
+在 `deepseek-flash` 上端到端实测全部 17 道本地可跑跨表题：**15 / 17 严格命中基准答案**，**16 / 17（94.1%）真实数据正确**（其中 `wildfire-hard-18` 实测抓出 NOAA 官方变量字典将 `0/1` 编码写反，Agent 依据原始数据给出了正确结论），同时配套 **46 / 46 项自动化工程测试全部通过**。
 
 <details>
 <summary><b>展开查看全部 17 道 KramaBench wildfire 实测明细</b></summary>
