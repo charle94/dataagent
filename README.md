@@ -3,8 +3,8 @@
 **English** | [简体中文](README.zh-CN.md)
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Release v0.3.1](https://img.shields.io/badge/Release-v0.3.1-blue)](https://github.com/charle94/dataagent/releases/tag/v0.3.1)
-[![Tests](https://img.shields.io/badge/Tests-46%20Passed-brightgreen)](#proven-results)
+[![Release v0.3.2](https://img.shields.io/badge/Release-v0.3.2-blue)](https://github.com/charle94/dataagent/releases/tag/v0.3.2)
+[![Tests](https://img.shields.io/badge/Tests-49%20Passed-brightgreen)](#proven-results)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 > **Every Query Builds Your Moat.**  
@@ -22,7 +22,7 @@
 
 ### Option 1: One-Click Bundles (Zero Setup)
 
-Download from **[Releases · v0.3.1](https://github.com/charle94/dataagent/releases/tag/v0.3.1)**:
+Download from **[Releases · v0.3.2](https://github.com/charle94/dataagent/releases/tag/v0.3.2)**:
 - **macOS (`dataagent-macos.zip`)** — Unzip and double-click to launch.
 - **Windows 10 Offline (`dataagent-win10-portable.zip`)** — 100% air-gapped portable bundle (embedded Python, Impala Kerberos / JDK 8, ML & Excel stack). Unzip and run.
 
@@ -103,7 +103,7 @@ DataAgent takes a simpler, higher-leverage approach:
 
 ### Full KramaBench `wildfire` Benchmark — **16 / 17 (94.1%)**
 
-Evaluated end-to-end on `deepseek-flash` across all 17 locally runnable multi-table tasks: **15 / 17 strict ground-truth matches** and **16 / 17 (94.1%) verified analytical accuracy** *(on `wildfire-hard-18`, DataAgent caught an inverted 0/1 coding error in NOAA's official variable dictionary and computed the true relationship directly from the data)*. Backed by **46 / 46 passing automated tests**.
+Evaluated end-to-end on `deepseek-flash` across all 17 locally runnable multi-table tasks: **15 / 17 strict ground-truth matches** and **16 / 17 (94.1%) verified analytical accuracy** *(on `wildfire-hard-18`, DataAgent caught an inverted 0/1 coding error in NOAA's official variable dictionary and computed the true relationship directly from the data)*. Backed by **49 / 49 passing automated tests**.
 
 <details>
 <summary><b>View all 17 KramaBench wildfire task results</b></summary>
