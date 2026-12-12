@@ -782,8 +782,7 @@ const state = {
   mode: 'chat', // 'chat' | 'setup'
   sessionId: null,
   setupSessionId: 'setup_' + Date.now(),
-  streaming: false,
-  abortCtrl: null,
+  activeStreams: new Map(), // sid -> { abortCtrl, startTs, phaseText, asst }
   pendingImages: [],
   skills: [],
   activeSkillModal: null,
@@ -795,6 +794,37 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+function getActiveSid() {
+  return state.mode === 'setup' ? state.setupSessionId : state.sessionId;
+}
+function getCurrentStream() {
+  const sid = getActiveSid();
+  return sid ? state.activeStreams.get(sid) || null : null;
+}
+function isCurrentStreaming() {
+  return Boolean(getCurrentStream());
+}
+function syncLiveBarForCurrentSession() {
+  const bar = $('liveStatusBar');
+  const lbl = $('liveStatusText');
+  const el = $('liveElapsed');
+  const cur = getCurrentStream();
+  if (cur) {
+    if (bar) bar.classList.add('active');
+    if (lbl) lbl.textContent = cur.phaseText || '模型思考中…';
+    if (el) el.textContent = `${((Date.now() - cur.startTs) / 1000).toFixed(1)}s`;
+  } else {
+    if (bar) bar.classList.remove('active');
+  }
+}
+setInterval(() => {
+  const cur = getCurrentStream();
+  if (cur) {
+    const el = $('liveElapsed');
+    if (el) el.textContent = `${((Date.now() - cur.startTs) / 1000).toFixed(1)}s`;
+  }
+}, 200);
 
 function escHtml(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -1114,11 +1144,12 @@ function renderEmptyState() {
 }
 
 window.switchMode = (nextMode) => {
-  if (state.streaming) return;
+  if (isCurrentStreaming() && state.mode === 'setup') return;
   state.mode = nextMode;
   $('modeChatBtn').classList.toggle('active', nextMode === 'chat');
   $('modeSetupBtn').classList.toggle('active', nextMode === 'setup');
   updateComposerMode();
+  syncLiveBarForCurrentSession();
   if (nextMode === 'setup') {
     state.setupSessionId = 'setup_' + Date.now();
     renderEmptyState();
@@ -1192,11 +1223,12 @@ function createAssistantMessage() {
     if (tog) tog.textContent = traceWrap.classList.contains('collapsed') ? '展开过程 ▾' : '收起过程 ▴';
   };
 
+  function maybeScroll() { if (root.isConnected) scrollToBottom(); }
   function flushMd() {
     rafPending = false;
     if (mdText) {
       root.querySelector('.md-body').innerHTML = renderMarkdown(mdText);
-      scrollToBottom();
+      maybeScroll();
     }
   }
 
@@ -1476,7 +1508,7 @@ function renderSlashMenu() {
   const menu = $('slashMenu');
   if (!menu) return;
   const items = getFilteredSlashSkills();
-  if (!items.length || state.streaming || state.mode === 'setup') {
+  if (!items.length || isCurrentStreaming() || state.mode === 'setup') {
     menu.classList.remove('open');
     menu.innerHTML = '';
     return;
@@ -1625,7 +1657,7 @@ function renderSessionList() {
   }
   el.innerHTML = state.sessions.map(s => `
     <div class="session-item ${state.mode === 'chat' && s.id === state.sessionId ? 'active' : ''}" onclick="selectSession('${escHtml(s.id)}')">
-      <span class="session-title">${escHtml(s.title)}</span>
+      <span class="session-title">${state.activeStreams.has(s.id) ? '<span class="pulse-dot" style="display:inline-block;margin-right:6px;vertical-align:middle"></span>' : ''}${escHtml(s.title)}</span>
       <button class="session-del" title="删除会话" onclick="event.stopPropagation();deleteSession('${escHtml(s.id)}')">✕</button>
     </div>
   `).join('');
@@ -1635,14 +1667,18 @@ window.selectSession = async (sid) => {
   state.mode = 'chat';
   $('modeChatBtn').classList.add('active');
   $('modeSetupBtn').classList.remove('active');
-  updateComposerMode();
   state.sessionId = sid;
+  updateComposerMode();
+  syncLiveBarForCurrentSession();
   renderSessionList();
   const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
   const d = await res.json();
+  // If user switched away again while fetch was in flight, abort stale render
+  if (state.mode !== 'chat' || state.sessionId !== sid) return;
   $('chatInner').innerHTML = '';
   const msgs = d.messages || [];
-  if (!msgs.length) { renderEmptyState(); return; }
+  const liveRun = state.activeStreams.get(sid);
+  if (!msgs.length && !liveRun) { renderEmptyState(); return; }
 
   let currentAsst = null;
   for (const m of msgs) {
@@ -1669,10 +1705,19 @@ window.selectSession = async (sid) => {
     }
   }
   if (currentAsst) currentAsst.collapseTrace();
+  // Re-attach live in-progress assistant bubble if this session is still running
+  if (liveRun && liveRun.asst && liveRun.asst.root) {
+    $('chatInner').appendChild(liveRun.asst.root);
+  }
   scrollToBottom();
 };
 
 window.deleteSession = async (sid) => {
+  const running = state.activeStreams.get(sid);
+  if (running) {
+    running.abortCtrl.abort();
+    state.activeStreams.delete(sid);
+  }
   await fetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' });
   if (state.sessionId === sid) {
     await createNewSession();
@@ -1684,10 +1729,11 @@ async function createNewSession() {
   state.mode = 'chat';
   $('modeChatBtn').classList.add('active');
   $('modeSetupBtn').classList.remove('active');
-  updateComposerMode();
   const res = await fetch('/api/sessions', { method: 'POST' });
   const d = await res.json();
   state.sessionId = d.id;
+  updateComposerMode();
+  syncLiveBarForCurrentSession();
   renderEmptyState();
   await loadSessions();
 }
@@ -1809,8 +1855,8 @@ async function handleSelectedFiles(fileList) {
 async function sendSteer() {
   const box = $('inputBox');
   const text = box.value.trim();
-  if (!text || !state.streaming) return;
-  const activeSid = state.mode === 'setup' ? state.setupSessionId : state.sessionId;
+  if (!text || !isCurrentStreaming()) return;
+  const activeSid = getActiveSid();
   box.value = ''; autoResize();
   const res = await fetch('/api/chat/steer', {
     method: 'POST',
@@ -1826,7 +1872,7 @@ async function sendMessage() {
   const box = $('inputBox');
   const text = box.value.trim();
 
-  if (state.streaming) {
+  if (isCurrentStreaming()) {
     if (text) await sendSteer();
     return;
   }
@@ -1835,7 +1881,8 @@ async function sendMessage() {
   if (!text && !imagesToSend.length) return;
 
   if (state.mode === 'chat' && !state.sessionId) await createNewSession();
-  const sidToSend = state.mode === 'setup' ? state.setupSessionId : state.sessionId;
+  const modeToSend = state.mode;
+  const sidToSend = getActiveSid();
 
   box.value = ''; autoResize();
   state.pendingImages = [];
@@ -1843,28 +1890,28 @@ async function sendMessage() {
   appendUserMessage(text || '（已发送图片）', imagesToSend);
   const asst = createAssistantMessage();
 
-  state.streaming = true;
-  state.abortCtrl = new AbortController();
-  updateComposerMode();
+  const abortCtrl = new AbortController();
   const streamStartTs = Date.now();
+  const streamEntry = { abortCtrl, startTs: streamStartTs, phaseText: '模型思考中…', asst };
+  state.activeStreams.set(sidToSend, streamEntry);
+  updateComposerMode();
+  syncLiveBarForCurrentSession();
+  renderSessionList();
+
   const setLivePhase = (txt) => {
-    const bar = $('liveStatusBar');
-    const lbl = $('liveStatusText');
-    if (bar) bar.classList.add('active');
-    if (lbl) lbl.textContent = txt;
+    streamEntry.phaseText = txt;
+    if (getActiveSid() === sidToSend) {
+      syncLiveBarForCurrentSession();
+    }
   };
   setLivePhase('模型思考中…');
-  const liveTimer = setInterval(() => {
-    const el = $('liveElapsed');
-    if (el) el.textContent = `${((Date.now() - streamStartTs) / 1000).toFixed(1)}s`;
-  }, 200);
 
   try {
     const resp = await fetch('/api/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: sidToSend, mode: state.mode, message: text, images: imagesToSend }),
-      signal: state.abortCtrl.signal,
+      body: JSON.stringify({ session_id: sidToSend, mode: modeToSend, message: text, images: imagesToSend }),
+      signal: abortCtrl.signal,
     });
     if (!resp.ok) {
       const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
@@ -1906,14 +1953,12 @@ async function sendMessage() {
     if (e.name !== 'AbortError') asst.showError(e.message || String(e));
     else { asst.finishReasoning(); asst.collapseTrace(((Date.now() - streamStartTs) / 1000).toFixed(1)); }
   } finally {
-    clearInterval(liveTimer);
-    const bar = $('liveStatusBar');
-    if (bar) bar.classList.remove('active');
-    state.streaming = false;
-    state.abortCtrl = null;
+    state.activeStreams.delete(sidToSend);
     updateComposerMode();
+    syncLiveBarForCurrentSession();
+    renderSessionList();
     await loadStatus();
-    if (state.mode === 'chat') await loadSessions();
+    if (modeToSend === 'chat') await loadSessions();
   }
 }
 
@@ -1921,7 +1966,7 @@ function updateComposerMode() {
   const btn = $('sendBtn');
   const steerBtn = $('steerBtn');
   const box = $('inputBox');
-  if (state.streaming) {
+  if (isCurrentStreaming()) {
     btn.textContent = '停止';
     btn.classList.add('stop');
     if (steerBtn) steerBtn.classList.add('visible');
@@ -2043,8 +2088,9 @@ $('inputBox').addEventListener('keydown', (e) => {
   }
 });
 $('sendBtn').onclick = () => {
-  if (state.streaming && state.abortCtrl) {
-    state.abortCtrl.abort();
+  const cur = getCurrentStream();
+  if (cur && cur.abortCtrl) {
+    cur.abortCtrl.abort();
   } else {
     sendMessage();
   }
