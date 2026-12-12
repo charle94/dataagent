@@ -131,3 +131,21 @@ def test_web_skills_api_and_zip_upload_install(tmp_path: Path):
         assert sv.status_code == 200
         rd = client.get("/api/skills/file", params={"path": "fraud-check/SKILL.md"})
         assert "更新后的反欺诈 SOP" in rd.json()["content"]
+
+
+def test_index_html_all_dom_ids_exist_before_script_and_backslash_skill_works():
+    import re
+    repo_root = Path(__file__).resolve().parent.parent
+    html = (repo_root / "src" / "dataagent" / "static" / "index.html").read_text(encoding="utf-8")
+    script_pos = html.find("<script>")
+    assert script_pos > 0
+    dom_ids = set(re.findall(r'id="([^"]+)"', html[:script_pos]))
+    js_refs = set(re.findall(r"\$\('([^']+)'\)", html[script_pos:]))
+    missing = sorted(js_refs - dom_ids)
+    assert not missing, f"DOM IDs referenced in <script> before declaration: {missing}"
+
+    reg = SkillRegistry(repo_root / "skills", repo_root)
+    spec_f, _ = reg.parse_slash_command("/strategy-swap-analysis test")
+    spec_b, _ = reg.parse_slash_command("\\strategy-swap-analysis test")
+    assert spec_f is not None and spec_f.name == "strategy-swap-analysis"
+    assert spec_b is not None and spec_b.name == "strategy-swap-analysis"

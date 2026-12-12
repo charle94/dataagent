@@ -749,6 +749,34 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   </div>
 </div>
 
+<!-- Skill Viewer / Editor Modal -->
+<div class="modal-backdrop" id="skillModal">
+  <div class="modal" style="max-width:720px">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:8px">
+        <span id="skillModalTitle">技能详情</span>
+        <span class="pill" id="skillModalBadge">已启用</span>
+      </div>
+      <button class="icon-btn" onclick="closeModal('skillModal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <textarea id="skillModalEditor" rows="16" style="width:100%;font-family:ui-monospace,SFMono-Regular,monospace;font-size:12.5px;line-height:1.55;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft);color:var(--text);resize:vertical"></textarea>
+      <div class="status-msg" id="skillModalStatus" style="margin-top:8px"></div>
+    </div>
+    <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div style="display:flex;gap:8px">
+        <button class="btn-ghost" id="skillUseBtn">插入 /技能名</button>
+        <button class="btn-ghost" id="skillToggleBtn">停用技能</button>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn-ghost" onclick="closeModal('skillModal')">关闭</button>
+        <button class="btn-primary" id="skillSaveBtn">保存修改</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="toast-bar" id="toastBar"></div>
+
 <script>
 const state = {
   mode: 'chat', // 'chat' | 'setup'
@@ -1439,7 +1467,7 @@ $('skillSaveBtn').onclick = async () => {
 
 function getFilteredSlashSkills() {
   const val = $('inputBox').value || '';
-  if (!val.startsWith('/') || /\s/.test(val)) return [];
+  if (!(val.startsWith('/') || val.startsWith('\\')) || /\s/.test(val)) return [];
   const q = val.slice(1).toLowerCase();
   return state.skills.filter(s => s.enabled && (s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q)));
 }
@@ -2092,32 +2120,6 @@ if (localStorage.getItem('da_theme') === 'dark') {
   }
 })();
 </script>
-<!-- Skill Viewer / Editor Modal -->
-<div class="modal-backdrop" id="skillModal">
-  <div class="modal" style="max-width:720px">
-    <div class="modal-head">
-      <div style="display:flex;align-items:center;gap:8px">
-        <span id="skillModalTitle">技能详情</span>
-        <span class="pill" id="skillModalBadge">已启用</span>
-      </div>
-      <button class="icon-btn" onclick="closeModal('skillModal')">✕</button>
-    </div>
-    <div class="modal-body">
-      <textarea id="skillModalEditor" rows="16" style="width:100%;font-family:ui-monospace,SFMono-Regular,monospace;font-size:12.5px;line-height:1.55;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft);color:var(--text);resize:vertical"></textarea>
-      <div class="status-msg" id="skillModalStatus" style="margin-top:8px"></div>
-    </div>
-    <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-      <div style="display:flex;gap:8px">
-        <button class="btn-ghost" id="skillUseBtn">插入 /技能名</button>
-        <button class="btn-ghost" id="skillToggleBtn">停用技能</button>
-      </div>
-      <div style="display:flex;gap:8px">
-        <button class="btn-ghost" onclick="closeModal('skillModal')">关闭</button>
-        <button class="btn-primary" id="skillSaveBtn">保存修改</button>
-      </div>
-    </div>
-  </div>
-</div>
-<div class="toast-bar" id="toastBar"></div>
+
 </body>
 </html>

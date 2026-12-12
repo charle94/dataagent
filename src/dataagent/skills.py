@@ -13,7 +13,7 @@ from typing import Any
 import yaml
 
 _FRONTMATTER_RE = re.compile(r"^\s*---\s*\n(.*?)\n---\s*(?:\n|$)", re.DOTALL)
-_SLASH_CMD_RE = re.compile(r"^\s*/([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\s+(.*))?$", re.DOTALL)
+_SLASH_CMD_RE = re.compile(r"^\s*[/\\]([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\s+(.*))?$", re.DOTALL)
 _INTERNAL_FLAT_SKILLS = {"init_setup.md"}
 
 
