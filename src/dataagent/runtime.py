@@ -352,6 +352,11 @@ class DataAgent:
                     self._turn_call_cache.add(call_sig)
                 except Exception:
                     pass
+            elif tc.name in {"write_file", "run_python"}:
+                # Disk may have changed; invalidate cached read_file/rg signatures for this turn
+                self._turn_call_cache = {
+                    sig for sig in self._turn_call_cache if not sig.startswith(("read_file:", "rg:"))
+                }
             if tc.name == "run_sql":
                 sql = str(tc.arguments.get("sql") or "")
                 meta = result.meta or {}

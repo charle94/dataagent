@@ -417,3 +417,25 @@ def test_strict_formal_ontology_schema_and_fanout_and_dedup(tmp_path):
         dialect="duckdb",
         profile_cache=pc,
     ) is None
+
+
+def test_ontology_index_projects_strict_invariants_and_metric_alias(tmp_path):
+    from dataagent.ontology import OntologyIndex, OntologyStore, project_ontology_context
+
+    onto_root = tmp_path / "ontology"
+    store = OntologyStore(onto_root)
+    store.upsert_draft(
+        "ontology/drafts/metric_m3_dpd.yaml",
+        (
+            "metric: m3_dpd_rate\nname_cn: M3逾期率\nmetric_alias: [90天逾期率]\nstatus: draft\n"
+            "entity: loan\ntables: [dws_loan]\ngrain: month\naggregability: non_additive\n"
+            "population: 在贷有效借据\nformula_hint: 'SUM(ovd_bal) / SUM(bal)'\n"
+            "invariants:\n  - {type: temporal, rule: 必须锁单分区}\n"
+        ),
+    )
+    idx = OntologyIndex(onto_root)
+    lines, _ = project_ontology_context(idx, "查一下90天逾期率", set(), {})
+    joined = "\n".join(lines)
+    assert "non_additive" in joined
+    assert "在贷有效借据" in joined
+    assert "[temporal] 必须锁单分区" in joined

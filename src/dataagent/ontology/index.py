@@ -21,6 +21,10 @@ class OntologyEntry:
     columns: dict[str, str] = field(default_factory=dict)
     tables: list[str] = field(default_factory=list)
     formula_hint: str = ""
+    object_kind: str = ""
+    aggregability: str = ""
+    population: str = ""
+    invariants: list[str] = field(default_factory=list)
     lessons: list[str] = field(default_factory=list)
     relationships: list[Any] = field(default_factory=list)
     certified_at: str = ""
@@ -87,9 +91,30 @@ def _parse_entry(path: Path, rel_path: str, default_status: str) -> OntologyEntr
         columns = {str(k).strip(): str(v).strip() for k, v in cols_raw.items() if str(k).strip()}
 
     synonyms = [str(x).strip() for x in (doc.get("synonyms") or []) if str(x).strip()] if isinstance(doc.get("synonyms"), list) else []
+    for extra_alias in (doc.get("metric_alias") or [] if isinstance(doc.get("metric_alias"), list) else []):
+        s = str(extra_alias).strip()
+        if s and s not in synonyms:
+            synonyms.append(s)
+    name_cn = str(doc.get("name_cn") or "").strip()
+    if name_cn and name_cn not in synonyms:
+        synonyms.append(name_cn)
     tables = [str(x).strip() for x in (doc.get("tables") or []) if str(x).strip()] if isinstance(doc.get("tables"), list) else []
+    invariants: list[str] = []
+    for inv in (doc.get("invariants") or [] if isinstance(doc.get("invariants"), list) else []):
+        if isinstance(inv, dict):
+            itype = str(inv.get("type") or "").strip().lower()
+            rule = str(inv.get("rule") or "").strip()
+            if rule:
+                invariants.append(f"[{itype}] {rule}" if itype else rule)
+        elif str(inv).strip():
+            invariants.append(str(inv).strip())
     lessons = [str(x).strip() for x in (doc.get("lessons") or []) if str(x).strip()] if isinstance(doc.get("lessons"), list) else []
     relationships = doc.get("relationships") if isinstance(doc.get("relationships"), list) else []
+    pop_raw = doc.get("population")
+    if isinstance(pop_raw, list):
+        population = "; ".join(str(x).strip() for x in pop_raw if str(x).strip())
+    else:
+        population = str(pop_raw or "").strip()
 
     return OntologyEntry(
         kind=kind,
@@ -101,6 +126,10 @@ def _parse_entry(path: Path, rel_path: str, default_status: str) -> OntologyEntr
         columns=columns,
         tables=tables,
         formula_hint=str(doc.get("formula_hint") or "").strip(),
+        object_kind=str(doc.get("object_kind") or "").strip(),
+        aggregability=str(doc.get("aggregability") or "").strip(),
+        population=population,
+        invariants=invariants,
         lessons=lessons,
         relationships=relationships,
         certified_at=str(doc.get("certified_at") or "").strip(),
@@ -268,25 +297,29 @@ def project_ontology_context(
             certified_hits += 1
         desc = m.description[:140] if m.description else ""
         tbls = ", ".join(m.tables[:5])
-        head = f"- {m.badge} 指标 `{m.name}`（表: {tbls}）: {desc}"
+        agg_tag = f", {m.aggregability}" if m.aggregability else ""
+        head = f"- {m.badge} 指标 `{m.name}`（表: {tbls}{agg_tag}）: {desc}"
         if not _add(head):
             break
+        if m.population:
+            _add(f"  - 母体: {m.population[:140]}")
         if m.formula_hint:
             flat_sql = " ".join(m.formula_hint.split())[:260]
             _add(f"  - 口径参考: `{flat_sql}`")
-        for ls in m.lessons[:2]:
-            _add(f"  - 避坑: {ls[:160]}")
+        for rule in (m.invariants or m.lessons)[:3]:
+            _add(f"  - 公理: {rule[:160]}")
 
     # 2) Matched tables (certified first) + Schema Drift alerts
     for t in matched_tables[:5]:
         if t.status == "certified":
             certified_hits += 1
         note = "（已认证，勿覆写）" if t.status == "certified" else ""
-        head = f"- {t.badge} 表 `{t.name}`{note}: {t.description[:120]}"
+        kind_tag = f"[{t.object_kind}] " if t.object_kind else ""
+        head = f"- {t.badge} 表 `{t.name}`{note}: {kind_tag}{t.description[:120]}"
         if not _add(head):
             break
-        for ls in t.lessons[:3]:
-            if not _add(f"  - 避坑: {ls[:160]}"):
+        for rule in (t.invariants or t.lessons)[:3]:
+            if not _add(f"  - 公理: {rule[:160]}"):
                 break
         phys_cols = physical_columns_by_table.get(t.name.lower())
         if phys_cols:
