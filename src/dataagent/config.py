@@ -44,8 +44,12 @@ class LimitsConfig(BaseModel):
     sql_timeout_seconds: float = 30.0
     max_tool_calls_per_turn: int = 40
     max_sql_calls_per_turn: int = 25
-    max_context_messages: int = 40
-    compact_keep_recent: int = 12
+    compaction_enabled: bool = True
+    context_window: int = 256_000
+    reserve_tokens: int = 16_384
+    keep_recent_tokens: int = 32_000
+    max_context_messages: int = 200
+    compact_keep_recent: int = 32
     enable_python: bool = True
     python_timeout_seconds: float = 60.0
     max_python_calls_per_turn: int = 15

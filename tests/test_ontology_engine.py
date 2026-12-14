@@ -49,11 +49,14 @@ def test_store_merge_on_write_preserves_lessons_and_validates_formula_sql(tmp_pa
         {
             "table": "loans",
             "status": "draft",
-            "description": "贷款主表",
+            "object_kind": "event",
+            "grain": "one row per loan contract",
+            "primary_key": ["loan_id"],
+            "description": "贷款主表，一行代表一笔放款借据。",
             "synonyms": ["放款表", "借据"],
             "columns": {"loan_id": "借据号", "dpd": "逾期天数"},
-            "relationships": [{"target": "customers", "on": "loans.cust_id = customers.cust_id"}],
-            "lessons": ["dpd > 90 口径不含核销借据"],
+            "relationships": [{"target": "customers", "cardinality": "N:1", "join": "loans.cust_id = customers.cust_id"}],
+            "invariants": [{"type": "domain", "rule": "dpd > 90 口径不含核销借据"}],
         },
         allow_unicode=True,
         sort_keys=False,
@@ -67,21 +70,26 @@ def test_store_merge_on_write_preserves_lessons_and_validates_formula_sql(tmp_pa
         {
             "table": "loans",
             "status": "draft",
+            "object_kind": "event",
+            "grain": "one row per loan contract",
+            "primary_key": ["loan_id"],
+            "description": "贷款主表，一行代表一笔放款借据。",
             "synonyms": ["贷款台账"],
             "columns": {"principal": "放款本金（元）"},
-            "lessons": ["principal 单位为元而非万元"],
+            "invariants": [{"type": "domain", "rule": "principal 单位为元而非万元"}],
         },
         allow_unicode=True,
         sort_keys=False,
     )
     p2, m2 = store.upsert_draft("ontology/drafts/table_loans.yaml", v2)
     assert m2["merged"] is True
-    assert m2["lessons_preserved"] == 1
-    assert m2["total_lessons"] == 2
+    assert m2["invariants_preserved"] == 1
+    assert m2["total_invariants"] == 2
 
     merged = yaml.safe_load(p2.read_text(encoding="utf-8"))
-    assert "dpd > 90 口径不含核销借据" in merged["lessons"]
-    assert "principal 单位为元而非万元" in merged["lessons"]
+    inv_rules = [x["rule"] for x in merged["invariants"]]
+    assert "dpd > 90 口径不含核销借据" in inv_rules
+    assert "principal 单位为元而非万元" in inv_rules
     assert set(merged["synonyms"]) == {"放款表", "借据", "贷款台账"}
     assert "loan_id" in merged["columns"] and "principal" in merged["columns"]
     assert len(merged["relationships"]) == 1
@@ -91,9 +99,13 @@ def test_store_merge_on_write_preserves_lessons_and_validates_formula_sql(tmp_pa
         {
             "metric": "bad_rate",
             "status": "draft",
+            "entity": "loan",
+            "grain": "month",
+            "aggregability": "non_additive",
+            "population": "all active loans",
             "tables": ["loans"],
             "formula_hint": "DROP TABLE loans",
-            "lessons": ["禁止写操作"],
+            "invariants": [{"type": "domain", "rule": "禁止写操作"}],
         },
         allow_unicode=True,
         sort_keys=False,
@@ -106,9 +118,13 @@ def test_store_merge_on_write_preserves_lessons_and_validates_formula_sql(tmp_pa
         {
             "metric": "m3_rate",
             "status": "draft",
+            "entity": "loan",
+            "grain": "month",
+            "aggregability": "non_additive",
+            "population": "non-test active loans",
             "tables": ["loans"],
             "formula_hint": "SELECT SUM(CASE WHEN dpd > 90 THEN principal ELSE 0 END) / SUM(principal) FROM loans",
-            "lessons": ["分子分母均需剔除测试单"],
+            "invariants": [{"type": "domain", "rule": "分子分母均需剔除测试单"}],
         },
         allow_unicode=True,
         sort_keys=False,
@@ -126,10 +142,13 @@ def test_promote_to_certified_precedence_and_schema_drift(tmp_path: Path) -> Non
         {
             "table": "orders",
             "status": "draft",
+            "object_kind": "event",
+            "grain": "one row per order",
+            "primary_key": ["order_id"],
             "description": "订单表",
             "synonyms": ["交易流水"],
             "columns": {"order_id": "订单号", "amount": "金额", "legacy_col": "历史字段"},
-            "lessons": ["退款单 status='REFUND' 需剔除"],
+            "invariants": [{"type": "domain", "rule": "退款单 status='REFUND' 需剔除"}],
         },
         allow_unicode=True,
         sort_keys=False,
@@ -151,10 +170,13 @@ def test_promote_to_certified_precedence_and_schema_drift(tmp_path: Path) -> Non
         {
             "table": "orders",
             "status": "draft",
+            "object_kind": "event",
+            "grain": "one row per order",
+            "primary_key": ["order_id"],
             "description": "草稿覆盖尝试",
             "synonyms": ["草稿同义词"],
             "columns": {"order_id": "id"},
-            "lessons": ["草稿经验"],
+            "invariants": [{"type": "key", "rule": "order_id 唯一"}],
         },
         allow_unicode=True,
         sort_keys=False,
@@ -225,9 +247,13 @@ async def test_runtime_projects_certified_ontology_and_merges_drafts(tmp_path: P
         {
             "table": "sales",
             "status": "draft",
+            "object_kind": "event",
+            "grain": "one row per order",
+            "primary_key": ["id"],
+            "description": "销售订单表",
             "synonyms": ["销售表"],
             "columns": {"id": "主键", "amt": "金额"},
-            "lessons": ["经验1：amt 单位为元"],
+            "invariants": [{"type": "domain", "rule": "经验1：amt 单位为元"}],
         },
         allow_unicode=True,
         sort_keys=False,
@@ -236,9 +262,13 @@ async def test_runtime_projects_certified_ontology_and_merges_drafts(tmp_path: P
         {
             "table": "sales",
             "status": "draft",
+            "object_kind": "event",
+            "grain": "one row per order",
+            "primary_key": ["id"],
+            "description": "销售订单表",
             "synonyms": ["订单明细"],
             "columns": {"status": "状态"},
-            "lessons": ["经验2：仅 PAID 计入成交"],
+            "invariants": [{"type": "domain", "rule": "经验2：仅 PAID 计入成交"}],
         },
         allow_unicode=True,
         sort_keys=False,
@@ -287,8 +317,9 @@ async def test_runtime_projects_certified_ontology_and_merges_drafts(tmp_path: P
 
         # Verify monotonic merge on table_sales.yaml
         merged = yaml.safe_load((tmp_path / "ontology" / "drafts" / "table_sales.yaml").read_text(encoding="utf-8"))
-        assert "经验1：amt 单位为元" in merged["lessons"]
-        assert "经验2：仅 PAID 计入成交" in merged["lessons"]
+        inv_rules = [x["rule"] for x in merged["invariants"]]
+        assert "经验1：amt 单位为元" in inv_rules
+        assert "经验2：仅 PAID 计入成交" in inv_rules
         assert set(merged["synonyms"]) == {"销售表", "订单明细"}
     finally:
         await agent.aclose()

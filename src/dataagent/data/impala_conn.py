@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -149,6 +150,9 @@ class ImpalaJdbcConnector(DataConnector):
             creds,
             jars,
         )
+        # Serialize queries on this Impala JDBC connection so concurrent LLM tool calls
+        # never flood Admission Control pools (e.g. root.risk_group).
+        self._exec_lock = threading.Lock()
 
     def list_table_names(self) -> list[str]:
         res = self.execute("SHOW TABLES", max_rows=500, timeout_seconds=15.0)
@@ -156,43 +160,149 @@ class ImpalaJdbcConnector(DataConnector):
             return []
         return [str(r[0]) for r in res.rows if r and r[0] is not None]
 
+    def show_partitions(
+        self,
+        table_name: str,
+        limit: int = 30,
+        timeout_seconds: float = 15.0,
+    ) -> list[str]:
+        """Fetch partition values via Impala metadata-only SHOW PARTITIONS (zero table scan)."""
+        tbl = table_name.strip().strip("`")
+        if not tbl:
+            return []
+        res = self.execute(f"SHOW PARTITIONS {tbl}", max_rows=5000, timeout_seconds=timeout_seconds)
+        if res.error or not res.rows:
+            return []
+        vals: list[str] = []
+        for row in res.rows:
+            if not row or row[0] is None:
+                continue
+            v = str(row[0]).strip()
+            if not v or v.lower() == "total":
+                continue
+            vals.append(v)
+        return vals[-limit:] if limit > 0 else vals
+
     def execute(
         self,
         sql: str,
         max_rows: int = 1000,
         timeout_seconds: float | None = 30.0,
     ) -> QueryResult:
+        lock = getattr(self, "_exec_lock", None)
+        if lock is not None:
+            lock.acquire()
         t0 = time.perf_counter()
-        cur = self._conn.cursor()
+        jconn = getattr(self._conn, "jconn", None)
         try:
-            if timeout_seconds and timeout_seconds > 0:
-                stmt = getattr(cur, "_prep", None)
-                if stmt is not None and hasattr(stmt, "setQueryTimeout"):
+            # Prefer native JDBC Statement so setQueryTimeout() is enforced BEFORE execute()
+            if jconn is not None and hasattr(jconn, "createStatement"):
+                stmt = jconn.createStatement()
+                rs = None
+                try:
+                    if timeout_seconds and timeout_seconds > 0:
+                        try:
+                            stmt.setQueryTimeout(max(1, int(timeout_seconds)))
+                        except Exception:
+                            pass
+                    timed_out = threading.Event()
+                    watchdog: threading.Timer | None = None
+                    if timeout_seconds and timeout_seconds > 0 and hasattr(stmt, "cancel"):
+                        def _cancel_on_timeout() -> None:
+                            timed_out.set()
+                            try:
+                                stmt.cancel()
+                            except Exception:
+                                pass
+                        watchdog = threading.Timer(float(timeout_seconds), _cancel_on_timeout)
+                        watchdog.daemon = True
+                        watchdog.start()
                     try:
-                        stmt.setQueryTimeout(max(1, int(timeout_seconds)))
+                        has_rs = stmt.execute(sql)
+                    except Exception as _exec_exc:
+                        if timed_out.is_set():
+                            raise TimeoutError(
+                                f"SQL 超过 {int(timeout_seconds or 30)}s 未返回，客户端看门狗已触发 stmt.cancel() 释放资源"
+                            ) from _exec_exc
+                        raise
+                    finally:
+                        if watchdog is not None:
+                            watchdog.cancel()
+                    if not has_rs:
+                        return QueryResult(columns=[], rows=[], sql=sql, elapsed_ms=(time.perf_counter() - t0) * 1000)
+                    rs = stmt.getResultSet()
+                    if rs is None:
+                        return QueryResult(columns=[], rows=[], sql=sql, elapsed_ms=(time.perf_counter() - t0) * 1000)
+                    meta = rs.getMetaData()
+                    col_cnt = int(meta.getColumnCount())
+                    columns = [str(meta.getColumnLabel(i) or meta.getColumnName(i)) for i in range(1, col_cnt + 1)]
+                    rows: list[list[Any]] = []
+                    truncated = False
+                    while len(rows) < max_rows + 1 and rs.next():
+                        row_vals: list[Any] = []
+                        for i in range(1, col_cnt + 1):
+                            val = rs.getObject(i)
+                            if val is not None and not isinstance(val, (int, float, bool, str)):
+                                val = str(val)
+                            row_vals.append(val)
+                        rows.append(row_vals)
+                    if len(rows) > max_rows:
+                        truncated = True
+                        rows = rows[:max_rows]
+                    return QueryResult(
+                        columns=columns,
+                        rows=rows,
+                        sql=sql,
+                        truncated=truncated,
+                        elapsed_ms=(time.perf_counter() - t0) * 1000,
+                    )
+                finally:
+                    if rs is not None:
+                        try:
+                            rs.close()
+                        except Exception:
+                            pass
+                    try:
+                        stmt.close()
                     except Exception:
                         pass
-            cur.execute(sql)
-            if cur.description is None:
-                return QueryResult(columns=[], rows=[], sql=sql, elapsed_ms=(time.perf_counter() - t0) * 1000)
-            columns = [str(d[0]) for d in cur.description]
-            rows: list[list[Any]] = []
-            truncated = False
-            while len(rows) < max_rows + 1:
-                row = cur.fetchone()
-                if row is None:
-                    break
-                rows.append(list(row))
-            if len(rows) > max_rows:
-                truncated = True
-                rows = rows[:max_rows]
-            return QueryResult(
-                columns=columns,
-                rows=rows,
-                sql=sql,
-                truncated=truncated,
-                elapsed_ms=(time.perf_counter() - t0) * 1000,
-            )
+
+            # Fallback to DB-API cursor (e.g. unit-test mocks without jconn)
+            cur = self._conn.cursor()
+            try:
+                if timeout_seconds and timeout_seconds > 0:
+                    stmt = getattr(cur, "_prep", None)
+                    if stmt is not None and hasattr(stmt, "setQueryTimeout"):
+                        try:
+                            stmt.setQueryTimeout(max(1, int(timeout_seconds)))
+                        except Exception:
+                            pass
+                cur.execute(sql)
+                if cur.description is None:
+                    return QueryResult(columns=[], rows=[], sql=sql, elapsed_ms=(time.perf_counter() - t0) * 1000)
+                columns = [str(d[0]) for d in cur.description]
+                rows = []
+                truncated = False
+                while len(rows) < max_rows + 1:
+                    row = cur.fetchone()
+                    if row is None:
+                        break
+                    rows.append(list(row))
+                if len(rows) > max_rows:
+                    truncated = True
+                    rows = rows[:max_rows]
+                return QueryResult(
+                    columns=columns,
+                    rows=rows,
+                    sql=sql,
+                    truncated=truncated,
+                    elapsed_ms=(time.perf_counter() - t0) * 1000,
+                )
+            finally:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
         except Exception as e:
             return QueryResult(
                 columns=[],
@@ -202,10 +312,8 @@ class ImpalaJdbcConnector(DataConnector):
                 error=str(e),
             )
         finally:
-            try:
-                cur.close()
-            except Exception:
-                pass
+            if lock is not None:
+                lock.release()
 
     def close(self) -> None:
         try:

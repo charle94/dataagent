@@ -196,14 +196,20 @@ _BOOTSTRAP_TEMPLATE = textwrap.dedent(
         return dest
 
     def load_dataset(dataset_id: str):
-        import pandas as pd
         did = str(dataset_id).strip()
         if did.endswith(".csv"):
             did = did[:-4]
         p = (CACHE_DIR / f"{did}.csv").resolve()
         if not is_within(CACHE_DIR, p) or not p.is_file():
             raise FileNotFoundError(f"未找到缓存数据集 {dataset_id}（请先用 run_sql 查询并确认 dataset_id）")
-        return pd.read_csv(p)
+        try:
+            import pandas as pd
+            return pd.read_csv(p)
+        except Exception as _pd_err:
+            import csv as _csv
+            print(f"[load_dataset 降级提示] pandas 不可用（{_pd_err}），已自动以纯标准库 list[dict] 返回数据。", file=sys.stderr)
+            with p.open("r", encoding="utf-8-sig", newline="") as _f:
+                return list(_csv.DictReader(_f))
 
     def _resolve_excel_path(path: str) -> Path:
         _, real = resolve_read_path(path, _READ_ROOTS)
@@ -337,7 +343,23 @@ def run_python_sandboxed(
             run_cwd = work_dir
             mounted_workspace = True
         except OSError:
-            run_cwd = outputs_dir
+            # On Windows without admin symlink privilege, a directory junction (mklink /J) needs ZERO admin rights
+            if os.name == "nt":
+                try:
+                    junc = work_dir / "outputs"
+                    mk = subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", str(junc), str(outputs_dir)],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    if mk.returncode == 0 and junc.exists():
+                        run_cwd = work_dir
+                        mounted_workspace = True
+                except Exception:
+                    run_cwd = outputs_dir
+            if not mounted_workspace:
+                run_cwd = outputs_dir
 
         try:
             proc = subprocess.run(

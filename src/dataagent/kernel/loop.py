@@ -36,8 +36,12 @@ class AgentLoop:
         before_tool_call: BeforeToolHook | None = None,
         after_tool_call: AfterToolHook | None = None,
         max_tool_calls_per_turn: int = 20,
-        max_context_messages: int = 40,
-        compact_keep_recent: int = 12,
+        max_context_messages: int = 200,
+        compact_keep_recent: int = 32,
+        compaction_enabled: bool = True,
+        context_window: int | None = 256_000,
+        reserve_tokens: int = 16_384,
+        keep_recent_tokens: int = 32_000,
     ):
         self.llm = llm
         self.tools = {t.name: t for t in tools}
@@ -49,6 +53,10 @@ class AgentLoop:
         self.max_tool_calls_per_turn = max_tool_calls_per_turn
         self.max_context_messages = max_context_messages
         self.compact_keep_recent = compact_keep_recent
+        self.compaction_enabled = compaction_enabled
+        self.context_window = context_window
+        self.reserve_tokens = reserve_tokens
+        self.keep_recent_tokens = keep_recent_tokens
         self._steering_queue: deque[str] = deque()
         self._follow_up_queue: deque[str] = deque()
         self._listeners: list[EventListener] = []
@@ -110,6 +118,10 @@ class AgentLoop:
                 if self.session.compact_if_needed(
                     max_messages=self.max_context_messages,
                     keep_recent=self.compact_keep_recent,
+                    enabled=self.compaction_enabled,
+                    context_window=self.context_window,
+                    reserve_tokens=self.reserve_tokens,
+                    keep_recent_tokens=self.keep_recent_tokens,
                 ):
                     yield self._emit(
                         AgentEvent(

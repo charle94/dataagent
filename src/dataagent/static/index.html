@@ -586,6 +586,102 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 .skill-hit-bar.visible { display: inline-flex; }
 
+
+/* --- VS Code / DataGrip Explorer Tree & Detail Inspector --- */
+.sb-meta {
+  max-height: 48%; padding: 8px 10px; gap: 6px;
+}
+.tree-filter {
+  width: 100%; padding: 5px 8px; font-size: 12px; border-radius: 7px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  outline: none;
+}
+.tree-filter:focus { border-color: var(--accent); background: var(--bg); }
+.tree-section { display: flex; flex-direction: column; }
+.tree-root {
+  display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 7px;
+  cursor: pointer; user-select: none; font-size: 12px; font-weight: 600; color: var(--text-2);
+}
+.tree-root:hover { background: var(--surface-2); color: var(--text); }
+.tree-chev {
+  display: inline-flex; width: 14px; justify-content: center; font-size: 10px;
+  color: var(--text-3); transition: transform .15s; flex-shrink: 0;
+}
+.tree-section.open > .tree-root .tree-chev,
+.tree-branch.open > .tree-row .tree-chev { transform: rotate(90deg); }
+.tree-badge {
+  margin-left: auto; font-size: 11px; font-weight: 500; color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.tree-children {
+  display: none; flex-direction: column; gap: 1px;
+  margin-left: 10px; padding-left: 8px; border-left: 1px solid var(--border);
+  margin-top: 2px;
+}
+.tree-section.open > .tree-children,
+.tree-branch.open > .tree-children { display: flex; }
+.tree-row {
+  display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px;
+  cursor: pointer; font-size: 12px; color: var(--text-2); min-width: 0;
+  transition: background .12s, color .12s;
+}
+.tree-row:hover { background: var(--surface-2); color: var(--text); }
+.tree-row.disabled { opacity: 0.48; text-decoration: line-through; }
+.tree-ico { font-size: 12px; flex-shrink: 0; width: 15px; text-align: center; }
+.tree-label {
+  flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono); font-size: 11.8px;
+}
+.tree-label.sans { font-family: inherit; font-size: 12px; }
+.tree-act {
+  opacity: 0; border: none; background: transparent; color: var(--text-3);
+  cursor: pointer; font-size: 11px; padding: 1px 5px; border-radius: 4px; flex-shrink: 0;
+}
+.tree-row:hover .tree-act { opacity: 1; }
+.tree-act:hover { background: var(--accent-soft); color: var(--accent); }
+.tree-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.tree-dot.cert { background: var(--green); }
+.tree-dot.draft { background: var(--amber); }
+.tree-dot.cached { background: var(--accent); }
+.tree-dot.uncached { background: transparent; border: 1px solid var(--text-3); opacity: 0.55; }
+.tree-empty { font-size: 11.5px; color: var(--text-3); padding: 4px 6px; }
+
+.detail-tabs {
+  display: flex; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 10px; padding-bottom: 6px;
+}
+.detail-tab {
+  border: none; background: transparent; color: var(--text-2); font-size: 12.5px; font-weight: 600;
+  padding: 5px 10px; border-radius: 7px; cursor: pointer;
+}
+.detail-tab.active { background: var(--accent-soft); color: var(--accent); }
+.detail-tab:hover:not(.active) { background: var(--surface-2); }
+.detail-scroll {
+  max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 8px;
+}
+.detail-table {
+  width: 100%; border-collapse: collapse; font-size: 12px;
+}
+.detail-table th, .detail-table td {
+  padding: 6px 9px; border-bottom: 1px solid var(--border); text-align: left;
+  white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis;
+}
+.detail-table th {
+  position: sticky; top: 0; background: var(--surface-2); font-weight: 600; color: var(--text); z-index: 2;
+}
+.detail-table td.mono { font-family: var(--font-mono); font-size: 11.5px; }
+.skill-desc-box {
+  padding: 8px 10px; border-radius: 8px; background: var(--surface-2);
+  border: 1px solid var(--border); font-size: 12.5px; color: var(--text-2);
+  margin-bottom: 10px; line-height: 1.5;
+}
+.skill-preview {
+  max-height: 380px; overflow-y: auto; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-soft);
+}
+.uncached-box {
+  padding: 28px 20px; text-align: center; color: var(--text-2); font-size: 13px; line-height: 1.7;
+}
+
 </style>
 </head>
 <body>
@@ -599,17 +695,30 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
     <div class="sb-section-title"><span>历史会话</span></div>
     <div class="session-list" id="sessionList"></div>
     <div class="sb-meta">
-      <div>
-        <div class="sb-section-title" style="padding:0"><span>数据表</span><span id="tableCount">0</span></div>
-        <div class="chip-wrap" id="tableChips"></div>
+      <input class="tree-filter" id="treeFilterInput" placeholder="筛选表 / 本体 / 技能…" />
+      <div class="tree-section open" id="secTables">
+        <div class="tree-root" onclick="toggleTreeSection('secTables')">
+          <span class="tree-chev">▸</span>
+          <span>🗄 数据表</span>
+          <span class="tree-badge" id="tableCount">0</span>
+        </div>
+        <div class="tree-children" id="tableTree"></div>
       </div>
-      <div>
-        <div class="sb-section-title" style="padding:0"><span>本体知识库</span><span id="ontoCount">0</span></div>
-        <div class="chip-wrap" id="ontoChips"></div>
+      <div class="tree-section open" id="secOnto">
+        <div class="tree-root" onclick="toggleTreeSection('secOnto')">
+          <span class="tree-chev">▸</span>
+          <span>🧠 本体知识库</span>
+          <span class="tree-badge" id="ontoCount">0</span>
+        </div>
+        <div class="tree-children" id="ontoTree"></div>
       </div>
-      <div>
-        <div class="sb-section-title" style="padding:0"><span>分析技能库</span><span id="skillCount">0</span></div>
-        <div class="chip-wrap" id="skillChips"></div>
+      <div class="tree-section open" id="secSkills">
+        <div class="tree-root" onclick="toggleTreeSection('secSkills')">
+          <span class="tree-chev">▸</span>
+          <span>⚡ 分析技能库</span>
+          <span class="tree-badge" id="skillCount">0</span>
+        </div>
+        <div class="tree-children" id="skillTree"></div>
       </div>
     </div>
     <div class="sb-footer">
@@ -749,23 +858,54 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   </div>
 </div>
 
+<!-- Table Detail Inspector Modal (Cache-Only, Never Queries Live DB) -->
+<div class="modal-backdrop" id="tableModal">
+  <div class="modal" style="max-width:820px">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
+        <span id="tableModalTitle" style="font-family:var(--font-mono)">数据表详情</span>
+        <span class="pill" id="tableModalMeta">读取缓存…</span>
+        <span class="pill" id="tableModalOnto" style="display:none;cursor:pointer"></span>
+      </div>
+      <button class="icon-btn" onclick="closeModal('tableModal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="tableSchemaPane" class="detail-scroll"></div>
+    </div>
+    <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div style="display:flex;gap:8px">
+        <button class="btn-ghost" id="tableInsertBtn">插入表名</button>
+        <button class="btn-ghost" id="tableAskBtn">用此表发起分析</button>
+      </div>
+      <button class="btn-ghost" onclick="closeModal('tableModal')">关闭</button>
+    </div>
+  </div>
+</div>
+
 <!-- Skill Viewer / Editor Modal -->
 <div class="modal-backdrop" id="skillModal">
-  <div class="modal" style="max-width:720px">
+  <div class="modal" style="max-width:780px">
     <div class="modal-head">
       <div style="display:flex;align-items:center;gap:8px">
         <span id="skillModalTitle">技能详情</span>
         <span class="pill" id="skillModalBadge">已启用</span>
+        <span class="pill" id="skillModalPath" style="font-family:var(--font-mono)"></span>
       </div>
       <button class="icon-btn" onclick="closeModal('skillModal')">✕</button>
     </div>
     <div class="modal-body">
-      <textarea id="skillModalEditor" rows="16" style="width:100%;font-family:ui-monospace,SFMono-Regular,monospace;font-size:12.5px;line-height:1.55;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft);color:var(--text);resize:vertical"></textarea>
+      <div class="skill-desc-box" id="skillModalDesc"></div>
+      <div class="detail-tabs">
+        <button class="detail-tab active" id="tabSkillPreview" onclick="switchSkillTab('preview')">📖 SOP 预览</button>
+        <button class="detail-tab" id="tabSkillEdit" onclick="switchSkillTab('edit')">✏️ 编辑源码</button>
+      </div>
+      <div id="skillPreviewPane" class="skill-preview md-body"></div>
+      <textarea id="skillModalEditor" rows="16" style="display:none;width:100%;font-family:ui-monospace,SFMono-Regular,monospace;font-size:12.5px;line-height:1.55;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft);color:var(--text);resize:vertical"></textarea>
       <div class="status-msg" id="skillModalStatus" style="margin-top:8px"></div>
     </div>
     <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
       <div style="display:flex;gap:8px">
-        <button class="btn-ghost" id="skillUseBtn">插入 /技能名</button>
+        <button class="btn-ghost" id="skillUseBtn">使用 /技能名</button>
         <button class="btn-ghost" id="skillToggleBtn">停用技能</button>
       </div>
       <div style="display:flex;gap:8px">
@@ -786,6 +926,10 @@ const state = {
   pendingImages: [],
   skills: [],
   activeSkillModal: null,
+  activeTableName: null,
+  cachedTables: new Set(),
+  ontologyData: { certified: [], drafts: [] },
+  treeFilter: '',
   slashIdx: 0,
   status: null,
   tables: [],
@@ -1405,15 +1549,224 @@ async function loadStatus() {
   $('keyWarnPill').style.display = d.model.has_api_key ? 'none' : 'inline-flex';
   $('historyPill').textContent = `历史代码 ${d.history_count}`;
 
-  $('tableCount').textContent = state.tables.length;
-  $('tableChips').innerHTML = state.tables.slice(0, 30).map(t =>
-    `<span class="mini-chip" title="点击插入表名" onclick="insertText('${escHtml(t)} ')">${escHtml(t)}</span>`
-  ).join('') || '<span style="font-size:12px;color:var(--text-3)">暂无表</span>';
+  state.cachedTables = new Set((d.cached_tables || []).map(x => String(x).toLowerCase()));
+  $('tableCount').textContent = `${state.cachedTables.size}/${state.tables.length}`;
+  $('tableCount').title = `已缓存字段 ${state.cachedTables.size} 张 / 共 ${state.tables.length} 张表`;
+  renderTableTree();
 
   await loadOntology();
   await loadSkills();
 }
 
+
+window.toggleTreeSection = (id) => {
+  const el = $(id);
+  if (el) el.classList.toggle('open');
+};
+
+window.toggleTreeBranch = (btnEl) => {
+  const branch = btnEl.closest('.tree-branch');
+  if (branch) branch.classList.toggle('open');
+};
+
+function renderTableTree() {
+  const wrap = $('tableTree');
+  if (!wrap) return;
+  const q = (state.treeFilter || '').toLowerCase();
+  const list = state.tables.filter(t => !q || t.toLowerCase().includes(q));
+  if (!list.length) {
+    wrap.innerHTML = `<div class="tree-empty">${q ? '无匹配数据表' : '暂无表（可拖拽 CSV/Excel 上传）'}</div>`;
+    return;
+  }
+  // Sort cached tables first for quick access
+  const sorted = list.slice().sort((a, b) => {
+    const ca = state.cachedTables.has(a.split('.').pop().toLowerCase()) ? 0 : 1;
+    const cb = state.cachedTables.has(b.split('.').pop().toLowerCase()) ? 0 : 1;
+    return ca - cb || a.localeCompare(b);
+  });
+  wrap.innerHTML = sorted.slice(0, 100).map(t => {
+    const isCached = state.cachedTables.has(t.split('.').pop().toLowerCase()) || state.cachedTables.has(t.toLowerCase());
+    const dotCls = isCached ? 'cached' : 'uncached';
+    const tip = isCached ? '已缓存字段结构，点击查看详情（不查库）' : '未缓存字段（点击不触发查库，对话查询后自动缓存）';
+    return `
+      <div class="tree-row" title="${tip}" onclick="viewTable('${escHtml(t)}')">
+        <span class="tree-dot ${dotCls}"></span>
+        <span class="tree-label">${escHtml(t)}</span>
+        <button type="button" class="tree-act" title="插入表名到输入框" onclick="event.stopPropagation();insertText('${escHtml(t)} ')">＋</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderOntoTree() {
+  const wrap = $('ontoTree');
+  if (!wrap) return;
+  const q = (state.treeFilter || '').toLowerCase();
+  const certs = (state.ontologyData.certified || []).filter(f => !q || f.name.toLowerCase().includes(q));
+  const drafts = (state.ontologyData.drafts || []).filter(f => !q || f.name.toLowerCase().includes(q));
+  if (!certs.length && !drafts.length) {
+    wrap.innerHTML = `<div class="tree-empty">${q ? '无匹配本体' : '问答后自动沉淀'}</div>`;
+    return;
+  }
+  let out = '';
+  if (certs.length) {
+    out += `<div class="tree-branch open">
+      <div class="tree-row" onclick="toggleTreeBranch(this)">
+        <span class="tree-chev">▸</span><span class="tree-dot cert"></span>
+        <span class="tree-label sans">已认证 (certified)</span>
+        <span class="tree-badge">${certs.length}</span>
+      </div>
+      <div class="tree-children">
+        ${certs.map(f => `
+          <div class="tree-row" title="${escHtml(f.path)}" onclick="viewOntology('${escHtml(f.path)}')">
+            <span class="tree-ico" style="color:var(--green)">✓</span>
+            <span class="tree-label">${escHtml(f.name.replace(/\.ya?ml$/i, ''))}</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>`;
+  }
+  if (drafts.length) {
+    out += `<div class="tree-branch open">
+      <div class="tree-row" onclick="toggleTreeBranch(this)">
+        <span class="tree-chev">▸</span><span class="tree-dot draft"></span>
+        <span class="tree-label sans">草稿 (drafts)</span>
+        <span class="tree-badge">${drafts.length}</span>
+      </div>
+      <div class="tree-children">
+        ${drafts.map(f => `
+          <div class="tree-row" title="${escHtml(f.path)}" onclick="viewOntology('${escHtml(f.path)}')">
+            <span class="tree-ico" style="color:var(--amber)">◦</span>
+            <span class="tree-label">${escHtml(f.name.replace(/\.ya?ml$/i, ''))}</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>`;
+  }
+  wrap.innerHTML = out;
+}
+
+function renderSkillTree() {
+  const wrap = $('skillTree');
+  if (!wrap) return;
+  const q = (state.treeFilter || '').toLowerCase();
+  const list = state.skills.filter(s =>
+    !q || s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q)
+  );
+  if (!list.length) {
+    wrap.innerHTML = `<div class="tree-empty">${q ? '无匹配技能' : '暂无技能（支持拖入 .md / .zip）'}</div>`;
+    return;
+  }
+  wrap.innerHTML = list.map(s => {
+    const offCls = s.enabled ? '' : 'disabled';
+    if (s.is_package) {
+      const refs = s.references || [];
+      return `<div class="tree-branch">
+        <div class="tree-row ${offCls}" title="${escHtml(s.description)}" onclick="viewSkill('${escHtml(s.name)}')">
+          <span class="tree-chev" onclick="event.stopPropagation();toggleTreeBranch(this)">▸</span>
+          <span class="tree-ico">📦</span>
+          <span class="tree-label">${escHtml(s.name)}</span>
+          <button type="button" class="tree-act" title="使用 /${escHtml(s.name)}" onclick="event.stopPropagation();pickSlashSkill('${escHtml(s.name)}')">/</button>
+        </div>
+        <div class="tree-children">
+          <div class="tree-row ${offCls}" onclick="viewSkill('${escHtml(s.name)}')">
+            <span class="tree-ico">📄</span>
+            <span class="tree-label">SKILL.md</span>
+          </div>
+          ${refs.map(r => `
+            <div class="tree-row" title="skills/${escHtml(r)}" onclick="viewSkillFile('${escHtml(s.name)}','${escHtml(r)}')">
+              <span class="tree-ico">📎</span>
+              <span class="tree-label">${escHtml(r.split('/').slice(1).join('/'))}</span>
+            </div>
+          `).join('')}
+        </div>
+      </div>`;
+    }
+    return `<div class="tree-row ${offCls}" title="${escHtml(s.description)}" onclick="viewSkill('${escHtml(s.name)}')">
+      <span class="tree-ico">📄</span>
+      <span class="tree-label">${escHtml(s.name)}</span>
+      <button type="button" class="tree-act" title="使用 /${escHtml(s.name)}" onclick="event.stopPropagation();pickSlashSkill('${escHtml(s.name)}')">/</button>
+    </div>`;
+  }).join('');
+}
+
+window.viewTable = async (tableName) => {
+  state.activeTableName = tableName;
+  $('tableModalTitle').textContent = `🗄 ${tableName}`;
+  $('tableModalMeta').textContent = '读取本地缓存…';
+  $('tableModalOnto').style.display = 'none';
+  $('tableSchemaPane').innerHTML = '<div style="padding:16px;color:var(--text-3);font-size:12.5px">正在读取本地缓存…</div>';
+  openModal('tableModal');
+
+  try {
+    const res = await fetch(`/api/tables/${encodeURIComponent(tableName)}`);
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+    const ontoBadge = $('tableModalOnto');
+    if (d.ontology_status && d.ontology_path) {
+      ontoBadge.style.display = 'inline-flex';
+      ontoBadge.textContent = d.ontology_status === 'certified' ? '✓ 已认证本体' : '📝 本体草稿';
+      ontoBadge.className = d.ontology_status === 'certified' ? 'pill ok' : 'pill warn';
+      ontoBadge.onclick = () => { closeModal('tableModal'); viewOntology(d.ontology_path); };
+    }
+    if (!d.cached) {
+      $('tableModalMeta').textContent = `${d.dialect} · 未缓存`;
+      $('tableSchemaPane').innerHTML = `
+        <div class="uncached-box">
+          <div style="font-size:22px;margin-bottom:6px">🔒</div>
+          <div style="font-weight:600;color:var(--text);margin-bottom:4px">该表暂无本地字段缓存</div>
+          <div>${escHtml(d.message || '为保护数仓性能，点击表名不会主动触发查库；在对话中查询过该表后会自动缓存字段结构。')}</div>
+        </div>
+      `;
+      return;
+    }
+    const rowLabel = d.row_count !== null && d.row_count !== undefined ? `${Number(d.row_count).toLocaleString()} 行 · ` : '';
+    $('tableModalMeta').textContent = `${d.dialect} · ${rowLabel}${d.column_count} 列（已缓存）`;
+    const cols = d.columns || [];
+    $('tableSchemaPane').innerHTML = cols.length ? `
+      <table class="detail-table">
+        <thead><tr><th>#</th><th>字段名</th><th>类型</th><th>注释 / 样例值</th></tr></thead>
+        <tbody>
+          ${cols.map((c, idx) => `
+            <tr>
+              <td style="color:var(--text-3)">${idx + 1}</td>
+              <td class="mono" style="font-weight:600;color:var(--text)">${escHtml(c.name)}</td>
+              <td class="mono" style="color:var(--accent)">${escHtml(c.type)}</td>
+              <td style="color:var(--text-2)" title="${escHtml(c.comment || c.samples || '')}">${escHtml(c.comment || c.samples || '—')}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    ` : '<div style="padding:14px;color:var(--text-3)">缓存中暂无字段记录</div>';
+  } catch (e) {
+    $('tableModalMeta').textContent = '读取失败';
+    $('tableSchemaPane').innerHTML = `<div style="padding:14px;color:var(--red)">${escHtml(e.message)}</div>`;
+  }
+};
+
+$('tableInsertBtn').onclick = () => {
+  if (!state.activeTableName) return;
+  insertText(`${state.activeTableName} `);
+  closeModal('tableModal');
+};
+$('tableAskBtn').onclick = () => {
+  if (!state.activeTableName) return;
+  const tbl = state.activeTableName;
+  closeModal('tableModal');
+  quickAsk(`请探查数据表 ${tbl} 的字段结构与核心样本分布`);
+};
+
+window.switchSkillTab = (tab) => {
+  $('tabSkillPreview').classList.toggle('active', tab === 'preview');
+  $('tabSkillEdit').classList.toggle('active', tab === 'edit');
+  $('skillPreviewPane').style.display = tab === 'preview' ? 'block' : 'none';
+  $('skillModalEditor').style.display = tab === 'edit' ? 'block' : 'none';
+  if (tab === 'preview') {
+    const raw = $('skillModalEditor').value || '';
+    const body = raw.replace(/^\s*---\s*\n[\s\S]*?\n---\s*(?:\n|$)/, '');
+    $('skillPreviewPane').innerHTML = renderMarkdown(body || raw);
+  }
+};
 
 async function loadSkills() {
   try {
@@ -1423,12 +1776,7 @@ async function loadSkills() {
     const enabledCount = state.skills.filter(s => s.enabled).length;
     const cnt = $('skillCount');
     if (cnt) cnt.textContent = `${enabledCount}/${state.skills.length}`;
-    const wrap = $('skillChips');
-    if (wrap) {
-      wrap.innerHTML = state.skills.map(s =>
-        `<span class="mini-chip ${s.enabled ? '' : 'skill-off'}" title="${escHtml(s.description)}" onclick="viewSkill('${escHtml(s.name)}')">/${escHtml(s.name)}</span>`
-      ).join('') || '<span style="font-size:12px;color:var(--text-3)">暂无技能</span>';
-    }
+    renderSkillTree();
   } catch {}
 }
 
@@ -1436,15 +1784,35 @@ window.viewSkill = async (name) => {
   const spec = state.skills.find(s => s.name === name);
   if (!spec) return;
   state.activeSkillModal = spec;
-  $('skillModalTitle').textContent = `技能：/${spec.name}`;
+  $('skillModalTitle').textContent = `⚡ /${spec.name}`;
   const badge = $('skillModalBadge');
   badge.textContent = spec.enabled ? '已启用' : '已停用';
   badge.className = spec.enabled ? 'pill ok' : 'pill warn';
+  $('skillModalPath').textContent = `skills/${spec.rel_path}`;
+  $('skillModalDesc').textContent = spec.description || '无描述';
   $('skillToggleBtn').textContent = spec.enabled ? '停用技能' : '启用技能';
   $('skillModalStatus').textContent = '';
   const res = await fetch(`/api/skills/file?path=${encodeURIComponent(spec.rel_path)}`);
   const d = await res.json();
   $('skillModalEditor').value = d.content || '';
+  switchSkillTab('preview');
+  openModal('skillModal');
+};
+
+window.viewSkillFile = async (skillName, relPath) => {
+  const spec = state.skills.find(s => s.name === skillName);
+  if (!spec) return;
+  state.activeSkillModal = { ...spec, rel_path: relPath };
+  $('skillModalTitle').textContent = `📎 ${relPath}`;
+  $('skillModalBadge').textContent = '参考文件';
+  $('skillModalBadge').className = 'pill';
+  $('skillModalPath').textContent = `skills/${relPath}`;
+  $('skillModalDesc').textContent = `隶属技能 /${spec.name} 的附带参考资料`;
+  $('skillModalStatus').textContent = '';
+  const res = await fetch(`/api/skills/file?path=${encodeURIComponent(relPath)}`);
+  const d = await res.json();
+  $('skillModalEditor').value = d.content || '';
+  switchSkillTab('preview');
   openModal('skillModal');
 };
 
@@ -1560,9 +1928,8 @@ async function loadOntology() {
   } else {
     $('ontoCount').textContent = all.length;
   }
-  $('ontoChips').innerHTML = all.slice(0, 24).map(f =>
-    `<span class="mini-chip ${f.bucket === 'certified' ? 'cert' : ''}" title="${escHtml(f.path)}" onclick="viewOntology('${escHtml(f.path)}')">${f.bucket === 'certified' ? '✓ ' : ''}${escHtml(f.name.replace(/\.ya?ml$/,''))}</span>`
-  ).join('') || '<span style="font-size:12px;color:var(--text-3)">问答后自动沉淀</span>';
+  state.ontologyData = { certified: d.certified || [], drafts: d.drafts || [] };
+  renderOntoTree();
 }
 
 function _setOntoModalHeader(path) {
@@ -2138,6 +2505,12 @@ mainPane.addEventListener('drop', async (e) => {
   if (e.dataTransfer?.files?.length) {
     await handleSelectedFiles(e.dataTransfer.files);
   }
+});
+$('treeFilterInput').addEventListener('input', (e) => {
+  state.treeFilter = (e.target.value || '').trim();
+  renderTableTree();
+  renderOntoTree();
+  renderSkillTree();
 });
 $('newChatBtn').onclick = createNewSession;
 $('openSettingsBtn').onclick = openSettings;

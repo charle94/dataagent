@@ -57,3 +57,12 @@ class DataConnector(ABC):
 
     @abstractmethod
     def close(self) -> None: ...
+
+    def show_partitions(
+        self,
+        table_name: str,
+        limit: int = 30,
+        timeout_seconds: float = 15.0,
+    ) -> list[str]:
+        """Return recent partition values via metadata (no-op for non-partitioned connectors)."""
+        return []

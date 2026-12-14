@@ -30,6 +30,8 @@ class TableProfile:
     sample_pool: dict[str, list[str]] = field(default_factory=dict)
     cached_at: float = 0.0
     from_cache: bool = False
+    recent_partitions: list[str] = field(default_factory=list)
+    distinct_ratios: dict[str, float] = field(default_factory=dict)
 
     def to_markdown(self) -> str:
         tag = "（命中本地缓存 0ms）" if self.from_cache else "（已自动缓存至 ontology/_cache/）"
@@ -52,6 +54,9 @@ class TableProfile:
                 lines.append(f"| {col} | {ctype} | {cmt} | {sample_str} |")
             else:
                 lines.append(f"| {col} | {ctype} | {sample_str} |")
+        if self.recent_partitions:
+            lines.append("")
+            lines.append(f"最近分区参考（SHOW PARTITIONS 实时元数据，非静态本体）: `{', '.join(self.recent_partitions[-3:])}`")
         return "\n".join(lines)
 
     def to_compact_signature(self, max_cols: int = 40) -> str:
@@ -61,7 +66,7 @@ class TableProfile:
             cmt = self.comments.get(col)
             piece = f"{col}:{ctype}"
             if cmt:
-                piece += f"({cmt[:20]})"
+                piece += f"({cmt[:5]})"
             if vals:
                 ex = ",".join(vals[:2])
                 piece += f"[{ex}]"
@@ -111,6 +116,11 @@ class TableProfileCache:
                         for k, v in (data.get("sample_pool") or {}).items()
                         if isinstance(v, list)
                     }
+                    distinct_ratios = {
+                        str(k): float(v)
+                        for k, v in (data.get("distinct_ratios") or {}).items()
+                        if isinstance(v, (int, float))
+                    }
                     if cols:
                         return TableProfile(
                             table=str(data.get("table") or fallback_name),
@@ -137,6 +147,7 @@ class TableProfileCache:
                 sample_pool={k: list(v) for k, v in prof.sample_pool.items()},
                 cached_at=prof.cached_at,
                 from_cache=True,
+                distinct_ratios=dict(prof.distinct_ratios),
             )
 
         path = self._cache_file(key)
@@ -181,6 +192,8 @@ class TableProfileCache:
             }
             if prof.sample_pool:
                 payload["sample_pool"] = prof.sample_pool
+            if prof.distinct_ratios:
+                payload["distinct_ratios"] = prof.distinct_ratios
             self._cache_file(key).write_text(
                 yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
                 encoding="utf-8",
@@ -223,19 +236,26 @@ class TableProfileCache:
 
         samples: dict[str, list[str]] = {}
         sample_pool: dict[str, list[str]] = {}
+        distinct_ratios: dict[str, float] = {}
         try:
             # Safe O(1) LIMIT 20 sample: show 2 samples to LLM, keep up to 20 locally for join discovery
             samp_res = conn.execute(f"SELECT * FROM {quoted} LIMIT 20", max_rows=20, timeout_seconds=timeout_seconds)
             if not samp_res.error and samp_res.columns and samp_res.rows:
                 for col_idx, col_name in enumerate(samp_res.columns):
                     seen: list[str] = []
+                    non_null_cnt = 0
+                    uniq_raw: set[str] = set()
                     for r in samp_res.rows:
                         if col_idx < len(r) and r[col_idx] is not None:
+                            raw_s = str(r[col_idx]).strip()
+                            if raw_s:
+                                non_null_cnt += 1
+                                uniq_raw.add(raw_s)
                             v = _compact_val(r[col_idx])
                             if v and v not in seen:
                                 seen.append(v)
-                            if len(seen) >= 20:
-                                break
+                    if non_null_cnt >= 5:
+                        distinct_ratios[str(col_name)] = round(len(uniq_raw) / non_null_cnt, 3)
                     if seen:
                         samples[str(col_name)] = seen[:2]
                         sample_pool[str(col_name)] = seen
@@ -250,6 +270,14 @@ class TableProfileCache:
             sample_pool=sample_pool,
             cached_at=time.time(),
             from_cache=False,
+            distinct_ratios=distinct_ratios,
         )
         self.save(prof)
+        if conn.dialect == "hive" and not prof.recent_partitions:
+            col_names_low = {c.lower() for c, _ in prof.columns}
+            if col_names_low & {"dt", "pt", "stat_dt", "biz_date", "part_dt"}:
+                try:
+                    prof.recent_partitions = conn.show_partitions(table_name, limit=5, timeout_seconds=10.0)
+                except Exception:
+                    pass
         return prof, None

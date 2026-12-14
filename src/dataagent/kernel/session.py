@@ -58,29 +58,108 @@ class SessionLog:
         if self.path and self.path.exists():
             self.path.unlink()
 
-    def compact_if_needed(self, max_messages: int = 40, keep_recent: int = 12) -> bool:
-        """Non-destructive compaction: summarize older turns into a single context block."""
-        if len(self.messages) <= max_messages:
+    @staticmethod
+    def estimate_message_tokens(m: Message) -> int:
+        """Fast offline token estimator (CJK ~1.5 chars/tok, ASCII ~3.5 chars/tok)."""
+        text = (m.content or "") + (m.reasoning_content or "")
+        for tc in m.tool_calls or []:
+            text += str(tc.name) + json.dumps(tc.arguments, ensure_ascii=False)
+        if not text:
+            return 16
+        cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+        ascii_n = len(text) - cjk
+        return max(16, int(cjk / 1.4 + ascii_n / 3.5) + 16)
+
+    def estimate_context_tokens(self) -> int:
+        return sum(self.estimate_message_tokens(m) for m in self.messages)
+
+    def compact_if_needed(
+        self,
+        max_messages: int = 200,
+        keep_recent: int = 32,
+        *,
+        enabled: bool = True,
+        context_window: int | None = None,
+        reserve_tokens: int = 16_384,
+        keep_recent_tokens: int = 32_000,
+    ) -> bool:
+        """Pi-agent-core style non-destructive token-budget compaction with structured checkpoint."""
+        if not enabled:
             return False
-        keep_recent = max(4, min(keep_recent, len(self.messages) - 1))
-        split_at = len(self.messages) - keep_recent
-        # Ensure we don't split right between an assistant tool_call and its tool result
+
+        msg_trigger = len(self.messages) > max_messages
+        tok_trigger = False
+        if context_window is not None and context_window > 0:
+            threshold = max(256, context_window - min(max(0, reserve_tokens), context_window // 2))
+            tok_trigger = self.estimate_context_tokens() >= threshold
+
+        if not msg_trigger and not tok_trigger:
+            return False
+
+        # Backward token walk (Pi-style) when token budget triggered, else message count floor
+        if tok_trigger and keep_recent_tokens > 0:
+            acc = 0
+            split_at = len(self.messages)
+            for idx in range(len(self.messages) - 1, -1, -1):
+                acc += self.estimate_message_tokens(self.messages[idx])
+                split_at = idx
+                if acc >= keep_recent_tokens and (len(self.messages) - split_at) >= 4:
+                    break
+        else:
+            keep_n = max(4, min(keep_recent, len(self.messages) - 1))
+            split_at = len(self.messages) - keep_n
+
+        # Never split between an assistant tool_call and its corresponding tool result(s)
         while split_at < len(self.messages) and self.messages[split_at].role == "tool":
             split_at += 1
-        if split_at <= 1:
+        if split_at <= 1 or split_at >= len(self.messages):
             return False
 
         older = self.messages[:split_at]
         recent = self.messages[split_at:]
-        summary_lines = ["[历史对话压缩摘要 — 保留关键结论与已验证口径]"]
+
+        user_goals: list[str] = []
+        verified_notes: list[str] = []
+        read_files: list[str] = []
+        sql_handles: list[str] = []
+        tc_args_map: dict[str, tuple[str, dict[str, Any]]] = {}
+
         for m in older:
             if m.role == "user" and m.content:
-                summary_lines.append(f"- 用户: {m.content[:180]}")
-            elif m.role == "assistant" and m.content:
-                summary_lines.append(f"- 助手: {m.content[:240]}")
-            elif m.role == "tool" and m.tool_name == "run_sql" and not m.is_error:
-                summary_lines.append(f"- 已执行 SQL 成功（摘要略）")
-        summary_text = "\n".join(summary_lines[:30])
+                txt = m.content.strip().replace("\n", " ")
+                if txt.startswith("[历史对话压缩摘要"):
+                    verified_notes.append(m.content.strip()[:800])
+                else:
+                    user_goals.append(f"- {txt[:220]}")
+            elif m.role == "assistant":
+                for tc in m.tool_calls or []:
+                    tc_args_map[tc.id] = (tc.name, tc.arguments or {})
+                if m.content and not m.tool_calls:
+                    verified_notes.append(f"- 助手阶段结论: {m.content.strip().replace(chr(10), ' ')[:260]}")
+            elif m.role == "tool" and not m.is_error:
+                fn, args = tc_args_map.get(m.tool_call_id or "", (m.tool_name or "", {}))
+                if fn == "read_file" and args.get("path"):
+                    p_str = str(args["path"])
+                    if p_str not in read_files:
+                        read_files.append(p_str)
+                elif fn == "run_sql":
+                    meta = m.meta or {}
+                    did = meta.get("dataset_id")
+                    sql_snip = " ".join(str(args.get("sql") or "").split())[:90]
+                    if did:
+                        sql_handles.append(f"- {did} ({meta.get('row_count', '?')}行): {sql_snip}")
+
+        parts = ["[历史对话压缩摘要 — Pi 风格结构化检查点]"]
+        if user_goals:
+            parts.append("### 用户目标与纠偏原话\n" + "\n".join(user_goals[-8:]))
+        if read_files:
+            parts.append("### 已查阅文件（无需重复 read_file）\n" + ", ".join(read_files[-12:]))
+        if sql_handles:
+            parts.append("### 已验证 SQL 与数据集句柄\n" + "\n".join(sql_handles[-8:]))
+        if verified_notes:
+            parts.append("### 阶段性结论与口径\n" + "\n".join(verified_notes[-6:]))
+
+        summary_text = "\n\n".join(parts)
         kept_indices = list(range(split_at, len(self.messages)))
         self._append_record({"kind": "compaction", "summary": summary_text, "kept_indices": kept_indices})
         self.messages = [Message(role="user", content=summary_text), *recent]

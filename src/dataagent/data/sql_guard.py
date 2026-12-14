@@ -49,6 +49,9 @@ FORBIDDEN_FUNCTIONS = {
 ALLOWED_METADATA_PREFIXES = (
     "show tables",
     "show databases",
+    "show partitions ",
+    "show table stats ",
+    "show create table ",
     "describe ",
     "desc ",
 )
@@ -111,12 +114,19 @@ def validate_readonly_sql(sql: str, dialect: str = "duckdb") -> GuardResult:
         return GuardResult(False, text, "SQL 不能为空")
 
     low = text.lower()
-    # Allow simple metadata inspection queries (SHOW TABLES / DESCRIBE table)
+    # Allow simple metadata inspection queries (SHOW TABLES / SHOW PARTITIONS / DESCRIBE table)
     if any(low == p.strip() or low.startswith(p) for p in ALLOWED_METADATA_PREFIXES):
         if ";" in text:
             return GuardResult(False, text, "不允许执行多条 SQL 语句")
         if re.search(r"(?i)\b(into|outfile|dumpfile|copy)\b", text):
             return GuardResult(False, text, "元数据查询中包含非法关键字")
+        if dialect == "hive" and low.startswith("show tables") and not re.search(r"(?i)\bshow\s+tables\s+in\s+", text):
+            return GuardResult(
+                False,
+                text,
+                "Impala 禁止无库名的 SHOW TABLES（易触发 default 库权限报错）。"
+                "请改用 `SHOW TABLES IN <数据库名>`（如 dws/dwd/dim），或先用 `rg` 搜索 history/ 与 ontology/。",
+            )
         return GuardResult(True, text, is_metadata_query=True)
 
     head_m = re.match(r"(?is)^\s*([a-z_]+)", text)
@@ -227,3 +237,84 @@ def wrap_limit(sql: str, max_rows: int, dialect: str = "duckdb") -> str:
         return f"SELECT * FROM ({text}) AS _q LIMIT {max_rows}"
 
     return f"SELECT * FROM ({text}) AS _q LIMIT {max_rows}"
+
+
+def detect_join_fanout_risk(
+    sql: str,
+    dialect: str,
+    profile_cache: object | None,
+) -> tuple[str, str, float] | None:
+    """NVIDIA-inspired JOIN fanout guard: flag aggregation over a single-column JOIN
+    whose join key is proven non-unique (distinct_ratio < 0.95) in cached table profiles."""
+    if profile_cache is None or not hasattr(profile_cache, "get"):
+        return None
+    text = _normalize(sql)
+    if not text:
+        return None
+    try:
+        tree = sqlglot.parse_one(text, read=dialect)
+    except Exception:
+        try:
+            tree = sqlglot.parse_one(text)
+        except Exception:
+            return None
+
+    # Only check queries with non-distinct aggregations (SUM / AVG / COUNT without DISTINCT)
+    has_agg = False
+    for node in tree.walk():
+        if isinstance(node, (exp.Sum, exp.Avg)):
+            has_agg = True
+            break
+        if isinstance(node, exp.Count) and not isinstance(node.this, exp.Distinct):
+            has_agg = True
+            break
+    if not has_agg:
+        return None
+
+    joins = list(tree.find_all(exp.Join))
+    if not joins:
+        return None
+
+    # Build alias -> real table mapping (excluding CTE names)
+    cte_names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE) if cte.alias_or_name}
+    alias_map: dict[str, str] = {}
+    for tbl in tree.find_all(exp.Table):
+        tname = (tbl.name or "").strip()
+        if not tname or tname.lower() in cte_names:
+            continue
+        alias_map[tname.lower()] = tname
+        if tbl.alias:
+            alias_map[tbl.alias.lower()] = tname
+
+    for j in joins:
+        on_expr = j.args.get("on")
+        if not isinstance(on_expr, exp.EQ):
+            continue  # Only flag simple single-column equality joins
+        left, right = on_expr.left, on_expr.right
+        if not (isinstance(left, exp.Column) and isinstance(right, exp.Column)):
+            continue
+        # Check the joined (right-hand) table first, then left
+        joined_tbl_node = j.this
+        joined_alias = ""
+        if isinstance(joined_tbl_node, exp.Table):
+            joined_alias = (joined_tbl_node.alias or joined_tbl_node.name or "").lower()
+        for col_node in (right, left):
+            tbl_ref = (col_node.table or "").lower()
+            if not tbl_ref or tbl_ref not in alias_map:
+                continue
+            # Prefer checking the joined table side (or both if both are base tables)
+            real_tbl = alias_map[tbl_ref]
+            if joined_alias and tbl_ref != joined_alias:
+                continue
+            prof = profile_cache.get(real_tbl)
+            if prof is None or not getattr(prof, "distinct_ratios", None):
+                continue
+            col_name = (col_node.name or "").strip()
+            ratio = None
+            for k, v in prof.distinct_ratios.items():
+                if k.lower() == col_name.lower():
+                    ratio = float(v)
+                    break
+            if ratio is not None and ratio < 0.95:
+                return (real_tbl, col_name, ratio)
+    return None

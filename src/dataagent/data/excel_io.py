@@ -176,5 +176,17 @@ def write_excel_file(
         cols, rows = _coerce_table(data, index=index)
         _write_sheet(ws, cols, rows)
 
-    wb.save(str(dest))
-    return dest
+    try:
+        wb.save(str(dest))
+        return dest
+    except PermissionError:
+        # On Windows, if target .xlsx is open in Excel, auto-save to _v2, _v3... instead of failing
+        stem = dest.stem
+        for ver in range(2, 20):
+            alt = dest.with_name(f"{stem}_v{ver}{dest.suffix}")
+            try:
+                wb.save(str(alt))
+                return alt
+            except PermissionError:
+                continue
+        raise

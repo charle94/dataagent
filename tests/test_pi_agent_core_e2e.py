@@ -300,7 +300,7 @@ async def test_ontology_draft_schema_lint_and_reserved_write_budget(tmp_path: Pa
         Message(role="assistant", content="", tool_calls=[ToolCall(id="c1", name="run_sql", arguments={"sql": "DESCRIBE sales"})]),
         Message(role="assistant", content="", tool_calls=[ToolCall(id="c2", name="run_sql", arguments={"sql": "SELECT SUM(amt) FROM sales"})]),
         Message(role="assistant", content="", tool_calls=[ToolCall(id="c3", name="write_file", arguments={"path": "ontology/drafts/table_sales.yaml", "content": "table: sales\ncolumns:\n  yr: year\n"})]),
-        Message(role="assistant", content="", tool_calls=[ToolCall(id="c4", name="write_file", arguments={"path": "ontology/drafts/table_sales.yaml", "content": "table: sales\nstatus: draft\nsynonyms: [销售]\ncolumns:\n  yr: year\n  amt: amount\nlessons:\n  - 已验证无空值\n"})]),
+        Message(role="assistant", content="", tool_calls=[ToolCall(id="c4", name="write_file", arguments={"path": "ontology/drafts/table_sales.yaml", "content": "table: sales\nstatus: draft\nobject_kind: event\ngrain: one row per year\nprimary_key: [yr]\ndescription: 销售汇总表\nsynonyms: [销售]\ncolumns:\n  yr: year\n  amt: amount\ninvariants:\n  - type: domain\n    rule: 已验证无空值\n"})]),
         Message(role="assistant", content="总销售额 300，已沉淀本体。"),
     ]
     agent = DataAgent(cfg=cfg, llm=ScriptedLLM(scripted), persist_session=False, enforce_schema_grounding=True)
@@ -344,11 +344,12 @@ async def test_profile_cache_working_state_and_view_folding_with_rg_recall(tmp_p
         cache_file = tmp_path / "ontology" / "_cache" / "table_fires.yaml"
         assert cache_file.exists()
         assert "status: raw" in cache_file.read_text(encoding="utf-8")
-        # 2. Second DESCRIBE hit cache
+        # 2. First DESCRIBE profiled & cached; identical 2nd DESCRIBE in same turn short-circuited, cache file hits on get()
         desc_audits = [a for a in agent.audit_log if a["meta"].get("is_profile")]
-        assert len(desc_audits) == 2
+        assert len(desc_audits) == 1
         assert desc_audits[0]["meta"]["from_cache"] is False
-        assert desc_audits[1]["meta"]["from_cache"] is True
+        cached_prof = agent.tool_rt.profile_cache.get("fires")
+        assert cached_prof is not None and cached_prof.from_cache is True
         # 3. WorkingState pinned in system prompt
         rendered = agent._render_prompt()
         assert "<working_state>" in rendered

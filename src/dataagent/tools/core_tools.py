@@ -35,6 +35,7 @@ WRITE_MAX_CHARS = 200_000
 
 
 _SIMPLE_DESCRIBE_RE = re.compile(r"^\s*(?:describe|desc)\s+[`\"']?([\w.\-]+)[`\"']?\s*$", re.IGNORECASE)
+_SHOW_PARTITIONS_RE = re.compile(r"^\s*show\s+partitions\s+[`\"']?([\w.\-]+)[`\"']?\s*$", re.IGNORECASE)
 
 
 def _rotate_cache_dir(cache_dir: Path, keep: int = 30) -> None:
@@ -305,20 +306,35 @@ def build_core_tools(rt: ToolRuntime) -> list[ToolSpec]:
                     },
                 )
 
+        is_show_parts = bool(_SHOW_PARTITIONS_RE.match(guard.sql))
         exec_sql = (
             guard.sql
             if guard.is_metadata_query
             else wrap_limit(guard.sql, rt.cfg.limits.max_sql_rows, dialect=dialect)
         )
+        fetch_cap = 5000 if is_show_parts else rt.cfg.limits.max_sql_rows
         res = await asyncio.to_thread(
             rt.conn.execute,
             exec_sql,
-            rt.cfg.limits.max_sql_rows,
+            fetch_cap,
             rt.cfg.limits.sql_timeout_seconds,
         )
         if res.error:
+            err_low = res.error.lower()
+            extra_hint = ""
+            if any(k in err_low for k in ("timeout", "exceeded", "admission", "memory limit")):
+                extra_hint = (
+                    "\n【Impala 性能引导】触发查询超时或资源池队列/内存上限："
+                    "1) 查分区表最新分区请直接执行 `SHOW PARTITIONS <db>.<table>`（毫秒级元数据，严禁用 SELECT MAX(dt) / WHERE dt IN (...) 扫表）；"
+                    "2) 大表查询必须锁定单一精确分区 `WHERE dt='...'`；"
+                    "3) 避免单条 SQL 对多张大表全量 JOIN，先按主键预聚合或缩小时间范围。"
+                )
+            elif "authorizationexception" in err_low and "default" in err_low:
+                extra_hint = (
+                    "\n【权限引导】当前账号无 default 库权限，请指定库名（如 `SHOW TABLES IN dws`），或先用 `rg` 搜索 history/ 与 ontology/。"
+                )
             return ToolResult(
-                content=f"SQL 执行报错: {res.error}\n执行语句: {exec_sql}\n请根据报错修正 SQL 后重试。",
+                content=f"SQL 执行报错: {res.error}\n执行语句: {exec_sql}{extra_hint}\n请根据报错修正 SQL 后重试。",
                 is_error=True,
                 meta={"sql": exec_sql},
             )
@@ -357,8 +373,23 @@ def build_core_tools(rt: ToolRuntime) -> list[ToolSpec]:
             except Exception as e:
                 exported_note = f"\n导出文件失败: {e}"
 
-        preview_cap = max(rt.cfg.limits.preview_rows, 200) if guard.is_metadata_query else rt.cfg.limits.preview_rows
-        md = res.to_markdown(max_rows=preview_cap)
+        if is_show_parts and res.rows:
+            # Impala SHOW PARTITIONS returns ascending partitions + trailing 'Total' row;
+            # surface total count, earliest partition, and the latest 25 partitions directly.
+            part_rows = [r for r in res.rows if r and str(r[0]).strip().lower() != "total"]
+            total_parts = len(part_rows)
+            tail_rows = part_rows[-25:]
+            first_val = str(part_rows[0][0]) if part_rows else ""
+            last_val = str(part_rows[-1][0]) if part_rows else ""
+            from ..data.base import QueryResult as _QR
+            tail_qr = _QR(columns=res.columns, rows=tail_rows, sql=exec_sql, truncated=total_parts > 25, elapsed_ms=res.elapsed_ms)
+            md = (
+                f"共检测到 {total_parts} 个分区（最早: `{first_val}`，最新: `{last_val}`；以下展示最新 {len(tail_rows)} 个分区）：\n\n"
+                + tail_qr.to_markdown(max_rows=30)
+            )
+        else:
+            preview_cap = max(rt.cfg.limits.preview_rows, 200) if guard.is_metadata_query else rt.cfg.limits.preview_rows
+            md = res.to_markdown(max_rows=preview_cap)
         body = (
             f"dataset_id: {did} | 行数: {len(res.rows)} | 耗时: {res.elapsed_ms:.1f}ms"
             f"{exported_note}\nSQL: `{exec_sql}`\n\n{md}"
@@ -456,7 +487,7 @@ def build_core_tools(rt: ToolRuntime) -> list[ToolSpec]:
         ToolSpec(
             name="run_sql",
             description=(
-                "执行只读 SQL（支持 SELECT / WITH CTE / SHOW TABLES / DESCRIBE）。"
+                "执行只读 SQL（支持 SELECT / WITH CTE / DESCRIBE / SHOW PARTITIONS <db>.<table> / SHOW TABLES IN <db>）。"
                 "可用于查看表结构、抽样探测字段分布、验证跨表 join 以及执行业务计算与特征宽表抽取。"
                 "结果自动缓存并返回 dataset_id 与前 20 行预览；如需导出全量 CSV 或 Excel(.xlsx) 可传 export_file 文件名。"
             ),

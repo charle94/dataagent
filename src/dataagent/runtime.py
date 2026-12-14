@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from pathlib import Path
@@ -16,7 +17,7 @@ from .data.join_graph import (
     extract_history_joins,
     find_dictionary_tables,
 )
-from .data.sql_guard import validate_readonly_sql
+from .data.sql_guard import detect_join_fanout_risk, validate_readonly_sql
 from .kernel.llm import LLMProvider, OpenAICompatLLM
 from .kernel.loop import AgentLoop, HookDecision
 from .kernel.session import SessionLog
@@ -68,6 +69,8 @@ class DataAgent:
         self.certified_hits: int = 0
         self._turn_certified_entries: list[dict[str, str]] = []
         self._turn_new_drafts: list[str] = []
+        self._turn_call_cache: set[str] = set()
+        self._turn_fanout_warned: set[str] = set()
         self._known_lower: dict[str, str] = {t.lower(): t for t in self.tool_rt.known_tables}
         self.history_joins: list[JoinEdge] = extract_history_joins(
             cfg.history_path(),
@@ -91,7 +94,18 @@ class DataAgent:
             max_tool_calls_per_turn=cfg.limits.max_tool_calls_per_turn,
             max_context_messages=cfg.limits.max_context_messages,
             compact_keep_recent=cfg.limits.compact_keep_recent,
+            compaction_enabled=cfg.limits.compaction_enabled,
+            context_window=cfg.limits.context_window,
+            reserve_tokens=cfg.limits.reserve_tokens,
+            keep_recent_tokens=cfg.limits.keep_recent_tokens,
         )
+        # History-First Grounding Gate state (only active when history/ actually contains files)
+        hist_dir = cfg.history_path()
+        self._has_history_files: bool = bool(
+            hist_dir is not None and hist_dir.is_dir() and any(p.is_file() for p in hist_dir.rglob("*"))
+        )
+        self._history_grounded: bool = False
+        self._history_gate_warned: bool = False
 
     def _render_prompt(self) -> str:
         # Refresh workspace section dynamically so newly written ontology drafts appear immediately
@@ -201,6 +215,21 @@ class DataAgent:
         return self.prompt_sections.render()
 
     def _before_tool_call(self, tc: ToolCall, turn_state: dict[str, Any]) -> HookDecision:
+        # NVIDIA-inspired duplicate identical read-only tool call short-circuit
+        if tc.name in {"run_sql", "rg", "read_file"}:
+            try:
+                call_sig = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+            except Exception:
+                call_sig = ""
+            if call_sig and call_sig in self._turn_call_cache:
+                return HookDecision(
+                    allow=False,
+                    reason=(
+                        f"重复调用短路：本轮已执行过完全相同的 `{tc.name}` 调用，"
+                        "请直接复用上文已返回的结果，不要重复执行。"
+                    ),
+                )
+
         if tc.name == "run_sql":
             sql = str(tc.arguments.get("sql") or "")
             guard = validate_readonly_sql(sql, dialect=self.conn.dialect)
@@ -214,6 +243,31 @@ class DataAgent:
                         "请基于已查到的数据整理结论。"
                     ),
                 )
+            # History-First Grounding Gate: when history/ has production scripts, ensure 1 rg/read check
+            # before running the first blind business SELECT (exempt if all queried tables are already certified)
+            if (
+                self.enforce_schema_grounding
+                and guard.ok
+                and not is_meta
+                and self._has_history_files
+                and not self._history_grounded
+                and not self._history_gate_warned
+            ):
+                all_certified = bool(guard.tables) and all(
+                    (self.ontology_index.get_table(t.lower()) is not None
+                     and self.ontology_index.get_table(t.lower()).status == "certified")
+                    for t in guard.tables
+                )
+                if not all_certified:
+                    self._history_gate_warned = True
+                    return HookDecision(
+                        allow=False,
+                        reason=(
+                            "【口径收敛门禁】工作区 `history/` 存在历史生产代码与口径文档，本会话尚未检索。"
+                            "请先执行 1 次 `rg` 检索核心业务词（如产品/指标/口径）确认官方口径与底表来源后再执行业务 SQL；"
+                            "若检索后确无历史口径，再次执行 SQL 将直接放行。"
+                        ),
+                    )
             # OGDA-inspired Schema-First Grounding Gate
             if self.enforce_schema_grounding and guard.ok and not is_meta:
                 uninspected = [
@@ -230,6 +284,22 @@ class DataAgent:
                             f"请先执行 `DESCRIBE {uninspected[0]}` 或用 `read_file` 读取其 `ontology/` 文件后再查询。"
                         ),
                     )
+            # NVIDIA-inspired JOIN Fanout Check (warn once per SQL signature)
+            if guard.ok and not is_meta and self.tool_rt.profile_cache is not None:
+                sql_sig = " ".join(sql.split()).lower()
+                if sql_sig not in self._turn_fanout_warned:
+                    risk = detect_join_fanout_risk(sql, dialect=self.conn.dialect, profile_cache=self.tool_rt.profile_cache)
+                    if risk is not None:
+                        rtbl, rcol, ratio = risk
+                        self._turn_fanout_warned.add(sql_sig)
+                        return HookDecision(
+                            allow=False,
+                            reason=(
+                                f"JOIN 扇出膨胀风险拦截：检测到聚合查询中关联表 `{rtbl}` 的连接列 `{rcol}` "
+                                f"在画像抽样中非唯一（去重率 {ratio:.0%}），直接 JOIN 可能导致指标翻倍。"
+                                "请先对右表按连接键预聚合（CTE/子查询），或确认基数安全后再次提交将直接放行。"
+                            ),
+                        )
             if not is_meta:
                 turn_state["sql_calls"] += 1
 
@@ -276,6 +346,12 @@ class DataAgent:
         self, tc: ToolCall, result: ToolResult, turn_state: dict[str, Any]
     ) -> None:
         if not result.is_error:
+            if tc.name in {"run_sql", "rg", "read_file"}:
+                try:
+                    call_sig = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+                    self._turn_call_cache.add(call_sig)
+                except Exception:
+                    pass
             if tc.name == "run_sql":
                 sql = str(tc.arguments.get("sql") or "")
                 meta = result.meta or {}
@@ -295,7 +371,24 @@ class DataAgent:
                         cpath = meta["cache_path"]
                         short_sql = " ".join(sql.split())[:90]
                         self.pinned_datasets.append(f"{did} ({rc}行, {cpath}): {short_sql}")
+                if turn_state.get("sql_calls", 0) == 12:
+                    result.content = (result.content or "") + (
+                        "\n\n[效率提示] 本轮已执行 12 次业务 SQL，建议抽取分析数据集后用单次 `run_python` "
+                        "批量完成多维统计与敏感性检验，避免碎片化逐项探查。"
+                    )
+            elif tc.name == "run_python":
+                py_calls = turn_state.get("python_calls", 0)
+                if py_calls >= 3:
+                    result.content = (result.content or "") + (
+                        f"\n\n[效率提示] 本轮已执行 {py_calls} 次统计脚本，请将剩余稳健性/敏感性检验"
+                        "合并至下一次脚本一次性输出并收敛作答。"
+                    )
+            elif tc.name == "rg":
+                self._history_grounded = True
             elif tc.name == "read_file":
+                rel_rf = str(tc.arguments.get("path") or "").replace("\\", "/").lstrip("./").lower()
+                if rel_rf.startswith(("history/", "ontology/")):
+                    self._history_grounded = True
                 rel_path = str(tc.arguments.get("path") or "").replace("\\", "/").lstrip("./")
                 m = _ONTOLOGY_TABLE_RE.search(rel_path)
                 if m:
@@ -336,6 +429,8 @@ class DataAgent:
         self._last_user_query = effective_input
         self._turn_certified_entries = []
         self._turn_new_drafts = []
+        self._turn_call_cache = set()
+        self._turn_fanout_warned = set()
         try:
             async for ev in self.loop.run_turn(effective_input, images=images):
                 if ev.type == "turn_end":

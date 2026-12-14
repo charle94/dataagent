@@ -235,6 +235,7 @@ def create_web_app(
                 "dialect": dialect,
                 "conn_error": state.conn_error,
                 "tables": tables,
+                "cached_tables": sorted(TableProfileCache(cache_dir=state.cfg.ontology_path() / "_cache").load_all_cached().keys()),
                 "history_count": _count_history_files(state.cfg),
                 "ontology": {
                     "certified_count": len(onto["certified"]),
@@ -514,6 +515,72 @@ def create_web_app(
         except (OntologyValidationError, SandboxError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
+    async def api_table_detail(request: Request) -> Response:
+        """Strictly cache-only table schema inspector (never executes live SQL against DB)."""
+        raw_name = (request.path_params.get("table_name") or "").strip()
+        if not raw_name:
+            return JSONResponse({"error": "表名不能为空"}, status_code=400)
+        short_tbl = raw_name.split(".")[-1].lower()
+        dialect = state.conn.dialect if state.conn is not None else "unknown"
+
+        pc = TableProfileCache(cache_dir=state.cfg.ontology_path() / "_cache")
+        prof = pc.get(short_tbl) or pc.get(raw_name.lower())
+
+        onto_root = state.cfg.ontology_path()
+        onto_status = None
+        onto_path = None
+        if (onto_root / "certified" / f"table_{short_tbl}.yaml").is_file():
+            onto_status = "certified"
+            onto_path = f"certified/table_{short_tbl}.yaml"
+        elif (onto_root / "drafts" / f"table_{short_tbl}.yaml").is_file():
+            onto_status = "draft"
+            onto_path = f"drafts/table_{short_tbl}.yaml"
+
+        if prof is None:
+            return JSONResponse(
+                {
+                    "table": raw_name,
+                    "dialect": dialect,
+                    "cached": False,
+                    "row_count": None,
+                    "column_count": 0,
+                    "columns": [],
+                    "ontology_status": onto_status,
+                    "ontology_path": onto_path,
+                    "message": "该表尚未探查缓存。为保护数仓性能，点击表名不会主动触发查库；在对话中查询过该表后会自动缓存字段结构。",
+                }
+            )
+
+        samples_map = {
+            k.lower(): [str(x) for x in v[:4]]
+            for k, v in (getattr(prof, "samples", None) or {}).items()
+        }
+        comments_map = {
+            k.lower(): str(v)
+            for k, v in (getattr(prof, "comments", None) or {}).items()
+        }
+        cols = [
+            {
+                "name": str(col_name),
+                "type": str(col_type),
+                "comment": comments_map.get(str(col_name).lower(), ""),
+                "samples": ", ".join(samples_map.get(str(col_name).lower(), [])),
+            }
+            for col_name, col_type in (prof.columns or [])
+        ]
+        return JSONResponse(
+            {
+                "table": prof.table or raw_name,
+                "dialect": dialect,
+                "cached": True,
+                "row_count": getattr(prof, "row_count", None),
+                "column_count": len(cols),
+                "columns": cols,
+                "ontology_status": onto_status,
+                "ontology_path": onto_path,
+            }
+        )
+
     async def api_skills_list(_request: Request) -> Response:
         reg = SkillRegistry(state.cfg.skills_path(), state.cfg.root_path())
         return JSONResponse({"skills": [s.to_dict() for s in reg.list_skills(include_disabled=True)]})
@@ -673,6 +740,7 @@ def create_web_app(
         Route("/api/ontology/file", api_ontology_file, methods=["GET"]),
         Route("/api/ontology/save", api_ontology_save, methods=["POST"]),
         Route("/api/ontology/certify", api_ontology_certify, methods=["POST"]),
+        Route("/api/tables/{table_name:path}", api_table_detail, methods=["GET"]),
         Route("/api/skills", api_skills_list, methods=["GET"]),
         Route("/api/skills/file", api_skills_file, methods=["GET"]),
         Route("/api/skills/save", api_skills_save, methods=["POST"]),

@@ -149,3 +149,70 @@ def test_index_html_all_dom_ids_exist_before_script_and_backslash_skill_works():
     spec_b, _ = reg.parse_slash_command("\\strategy-swap-analysis test")
     assert spec_f is not None and spec_f.name == "strategy-swap-analysis"
     assert spec_b is not None and spec_b.name == "strategy-swap-analysis"
+
+
+def test_table_detail_strictly_cache_only_no_live_db_query(tmp_path: Path, monkeypatch):
+    import time
+    import yaml
+    from dataagent.data.duckdb_conn import DuckDBConnector
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "loans.csv").write_text("loan_id,amt,status\n1,1000,GOOD\n2,2500,BAD\n", encoding="utf-8")
+    (data_dir / "users.csv").write_text("user_id,city\n10,BJ\n", encoding="utf-8")
+
+    cfg = ProjectConfig(project_dir=str(tmp_path))
+    app = create_web_app(cfg)
+
+    with TestClient(app) as client:
+        # Block any live SQL execution to prove /api/tables/{name} never touches the DB
+        def _forbid_execute(*args, **kwargs):
+            raise AssertionError("GET /api/tables/{name} must NEVER execute live SQL!")
+
+        monkeypatch.setattr(DuckDBConnector, "execute", _forbid_execute)
+
+        # 1. Uncached table returns cached=False and empty columns without querying DB
+        r_uncached = client.get("/api/tables/loans")
+        assert r_uncached.status_code == 200, r_uncached.text
+        body_u = r_uncached.json()
+        assert body_u["cached"] is False
+        assert body_u["columns"] == []
+        assert "不" in body_u["message"] or "缓存" in body_u["message"]
+
+        st_before = client.get("/api/status").json()
+        assert st_before["cached_tables"] == []
+
+        # 2. Populate local ontology/_cache/table_loans.yaml (simulating prior agent query)
+        cache_dir = cfg.ontology_path() / "_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        (cache_dir / "table_loans.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "status": "raw",
+                    "table": "loans",
+                    "cached_at": time.time(),
+                    "columns": [
+                        {"name": "loan_id", "type": "BIGINT", "comment": "借据号"},
+                        {"name": "amt", "type": "DOUBLE", "comment": "放款金额"},
+                    ],
+                    "samples": {"loan_id": ["1", "2"], "amt": ["1000", "2500"]},
+                },
+                allow_unicode=True,
+            ),
+            encoding="utf-8",
+        )
+
+        # 3. Cached table returns columns/samples from disk cache only, still zero live SQL
+        r_cached = client.get("/api/tables/loans")
+        assert r_cached.status_code == 200, r_cached.text
+        body_c = r_cached.json()
+        assert body_c["cached"] is True
+        assert body_c["column_count"] == 2
+        assert body_c["columns"][0]["name"] == "loan_id"
+        assert body_c["columns"][0]["comment"] == "借据号"
+        assert body_c["columns"][0]["samples"] == "1, 2"
+
+        # 4. /api/status reports cached_tables accurately
+        st_after = client.get("/api/status").json()
+        assert "loans" in st_after["cached_tables"]
+        assert "users" not in st_after["cached_tables"]
