@@ -43,11 +43,17 @@ class DataAgent:
         session_id: str = "default",
         persist_session: bool = True,
         enforce_schema_grounding: bool = True,
+        known_tables: set[str] | None = None,
     ):
         self.cfg = cfg
         self.conn = conn or open_connector(cfg)
         self.llm = llm or OpenAICompatLLM(cfg.model)
-        self.tool_rt = ToolRuntime(cfg=cfg, conn=self.conn)
+        self.tool_rt = ToolRuntime(
+            cfg=cfg,
+            conn=self.conn,
+            known_tables={t.lower() for t in known_tables} if known_tables is not None else set(),
+            skip_table_discovery=(known_tables is not None),
+        )
         self.tools = build_core_tools(self.tool_rt)
         self.enforce_schema_grounding = enforce_schema_grounding
 
@@ -71,6 +77,7 @@ class DataAgent:
         self._turn_new_drafts: list[str] = []
         self._turn_call_cache: set[str] = set()
         self._turn_fanout_warned: set[str] = set()
+        self._turn_onto_reminded: set[str] = set()
         self._known_lower: dict[str, str] = {t.lower(): t for t in self.tool_rt.known_tables}
         self.history_joins: list[JoinEdge] = extract_history_joins(
             cfg.history_path(),
@@ -381,6 +388,29 @@ class DataAgent:
                         "\n\n[效率提示] 本轮已执行 12 次业务 SQL，建议抽取分析数据集后用单次 `run_python` "
                         "批量完成多维统计与敏感性检验，避免碎片化逐项探查。"
                     )
+                # Proactive ontology drafting reminder: once per undocumented table per turn
+                # after a successful business SELECT (when schema & data have both been verified).
+                if not meta.get("is_profile") and not _DESCRIBE_RE.match(sql):
+                    g_after = validate_readonly_sql(sql, dialect=self.conn.dialect)
+                    if g_after.ok and not g_after.is_metadata_query and g_after.tables:
+                        undoc: list[str] = []
+                        for tname in g_after.tables:
+                            t_short = tname.split(".")[-1].lower()
+                            if not t_short or t_short in self._turn_onto_reminded:
+                                continue
+                            if self.ontology_index.get_table(t_short) is None:
+                                self._turn_onto_reminded.add(t_short)
+                                undoc.append(t_short)
+                        if undoc:
+                            target_t = undoc[0]
+                            result.content = (result.content or "") + (
+                                f"\n\n[本体沉淀提示] 表 `{', '.join(undoc)}` 在 `ontology/` 中尚无定义。"
+                                f"请在给出最终回答前，调用 `write_file` 沉淀精简草稿 `ontology/drafts/table_{target_t}.yaml`"
+                                "（必填字段：`name`, `status: draft`, `object_kind`[entity|event|snapshot|dimension|bridge], "
+                                "`grain`, `primary_key`, `description`(≤240字), `columns`, "
+                                "`invariants: [{type: key|domain|temporal|lineage|casting, rule: ...}]`；"
+                                "严禁写 `lessons`、具体查询结果数字或硬编码分区日期）。"
+                            )
             elif tc.name == "run_python":
                 py_calls = turn_state.get("python_calls", 0)
                 if py_calls >= 3:
@@ -436,6 +466,7 @@ class DataAgent:
         self._turn_new_drafts = []
         self._turn_call_cache = set()
         self._turn_fanout_warned = set()
+        self._turn_onto_reminded = set()
         try:
             async for ev in self.loop.run_turn(effective_input, images=images):
                 if ev.type == "turn_end":

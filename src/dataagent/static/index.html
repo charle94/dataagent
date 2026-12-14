@@ -935,6 +935,7 @@ const state = {
   tables: [],
   sessions: [],
   activeOntoPath: null,
+  autoScroll: true,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1239,10 +1240,30 @@ window.toggleChart = (id, btn) => {
 function openModal(id) { $(id).classList.add('open'); }
 window.closeModal = (id) => $(id).classList.remove('open');
 
-function scrollToBottom() {
+function scrollToBottom(force = false) {
   const el = $('chatScroll');
+  if (!el) return;
+  if (force) state.autoScroll = true;
+  if (!force && !state.autoScroll) return;
   el.scrollTop = el.scrollHeight;
 }
+
+(function bindSmartAutoScroll() {
+  const el = $('chatScroll');
+  if (!el) return;
+  el.addEventListener('wheel', (e) => {
+    if (e.deltaY < 0) state.autoScroll = false;
+  }, { passive: true });
+  el.addEventListener('touchstart', () => {
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (dist > 40) state.autoScroll = false;
+  }, { passive: true });
+  el.addEventListener('scroll', () => {
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (dist > 60) state.autoScroll = false;
+    else if (dist < 24) state.autoScroll = true;
+  }, { passive: true });
+})();
 
 function renderEmptyState() {
   if (state.mode === 'setup') {
@@ -1367,7 +1388,7 @@ function createAssistantMessage() {
     if (tog) tog.textContent = traceWrap.classList.contains('collapsed') ? '展开过程 ▾' : '收起过程 ▴';
   };
 
-  function maybeScroll() { if (root.isConnected) scrollToBottom(); }
+  function maybeScroll() { if (root.isConnected) scrollToBottom(false); }
   function flushMd() {
     rafPending = false;
     if (mdText) {
@@ -1384,7 +1405,7 @@ function createAssistantMessage() {
       thinkBox.querySelector('.think-body').textContent = thinkText;
       const sec = ((Date.now() - thinkStart) / 1000).toFixed(1);
       thinkBox.querySelector('.think-title').textContent = `思考中… ${sec}s`;
-      scrollToBottom();
+      maybeScroll();
     },
     finishReasoning() {
       if (thinkBox.style.display !== 'none') {
@@ -1425,7 +1446,7 @@ function createAssistantMessage() {
       if (tool === 'run_sql') toolStats.sql += 1;
       else if (tool === 'run_python') toolStats.py += 1;
       else toolStats.other += 1;
-      scrollToBottom();
+      maybeScroll();
     },
     updateToolEnd(id, tool, isError, preview, reason) {
       let card = id ? toolCards.get(id) : null;
@@ -1461,7 +1482,7 @@ function createAssistantMessage() {
           }
         }
       }
-      scrollToBottom();
+      maybeScroll();
     },
     appendText(delta) {
       if (thinkBox.style.display !== 'none') {
@@ -1520,7 +1541,7 @@ function createAssistantMessage() {
         draftBar.innerHTML = `<span>✨ 本轮已自动沉淀 ${newDrafts.length} 项本体草稿：</span>${btns}`;
         draftBar.classList.add('visible');
       }
-      scrollToBottom();
+      maybeScroll();
     },
     showError(err) {
       this.finishReasoning();
@@ -2022,12 +2043,15 @@ function renderSessionList() {
     el.innerHTML = '<div style="padding:10px 8px;font-size:12.5px;color:var(--text-3)">暂无历史会话</div>';
     return;
   }
-  el.innerHTML = state.sessions.map(s => `
+  el.innerHTML = state.sessions.map(s => {
+    const isRunning = state.activeStreams.has(s.id) || Boolean(s.running);
+    return `
     <div class="session-item ${state.mode === 'chat' && s.id === state.sessionId ? 'active' : ''}" onclick="selectSession('${escHtml(s.id)}')">
-      <span class="session-title">${state.activeStreams.has(s.id) ? '<span class="pulse-dot" style="display:inline-block;margin-right:6px;vertical-align:middle"></span>' : ''}${escHtml(s.title)}</span>
+      <span class="session-title">${isRunning ? '<span class="pulse-dot" style="display:inline-block;margin-right:6px;vertical-align:middle"></span>' : ''}${escHtml(s.title)}</span>
       <button class="session-del" title="删除会话" onclick="event.stopPropagation();deleteSession('${escHtml(s.id)}')">✕</button>
     </div>
-  `).join('');
+  `;
+  }).join('');
 }
 
 window.selectSession = async (sid) => {
@@ -2035,6 +2059,8 @@ window.selectSession = async (sid) => {
   $('modeChatBtn').classList.add('active');
   $('modeSetupBtn').classList.remove('active');
   state.sessionId = sid;
+  try { localStorage.setItem('da_active_session', sid); } catch {}
+  state.autoScroll = true;
   updateComposerMode();
   syncLiveBarForCurrentSession();
   renderSessionList();
@@ -2045,14 +2071,17 @@ window.selectSession = async (sid) => {
   $('chatInner').innerHTML = '';
   const msgs = d.messages || [];
   const liveRun = state.activeStreams.get(sid);
-  if (!msgs.length && !liveRun) { renderEmptyState(); return; }
+  const serverRunning = Boolean(d.running);
+  if (!msgs.length && !liveRun && !serverRunning) { renderEmptyState(); return; }
 
   let currentAsst = null;
+  let lastUserText = '';
   for (const m of msgs) {
     if (m.role === 'user') {
       if (currentAsst) currentAsst.collapseTrace();
       currentAsst = null;
       const rawContent = m.content || '';
+      lastUserText = rawContent;
       if (rawContent.startsWith('[实时补充指示] ')) {
         appendUserMessage(rawContent.slice('[实时补充指示] '.length), [], true);
       } else {
@@ -2072,11 +2101,27 @@ window.selectSession = async (sid) => {
     }
   }
   if (currentAsst) currentAsst.collapseTrace();
-  // Re-attach live in-progress assistant bubble if this session is still running
+
+  // Re-attach local live stream if still active in this tab
   if (liveRun && liveRun.asst && liveRun.asst.root) {
+    if (liveRun.userMsg && lastUserText !== liveRun.userMsg) {
+      appendUserMessage(liveRun.userMsg, liveRun.userImages || []);
+    }
     $('chatInner').appendChild(liveRun.asst.root);
+    scrollToBottom(true);
+    return;
   }
-  scrollToBottom();
+
+  // Re-attach to decoupled server-side background run after page refresh!
+  if (serverRunning) {
+    if (d.active_user_message && lastUserText !== d.active_user_message) {
+      appendUserMessage(d.active_user_message, []);
+    }
+    const asst = createAssistantMessage();
+    const startTs = d.started_at ? Math.round(d.started_at * 1000) : Date.now();
+    attachToRunningSession(sid, asst, startTs, d.active_user_message || '');
+  }
+  scrollToBottom(true);
 };
 
 window.deleteSession = async (sid) => {
@@ -2096,13 +2141,27 @@ async function createNewSession() {
   state.mode = 'chat';
   $('modeChatBtn').classList.add('active');
   $('modeSetupBtn').classList.remove('active');
-  const res = await fetch('/api/sessions', { method: 'POST' });
-  const d = await res.json();
-  state.sessionId = d.id;
+  // Switch UI immediately using a valid client-side session id so clicking New Chat
+  // NEVER stalls even if another session is running or network is busy.
+  const localSid = `s_${Math.floor(Date.now() / 1000)}_${Math.random().toString(16).slice(2, 8)}`;
+  state.sessionId = localSid;
+  try { localStorage.setItem('da_active_session', localSid); } catch {}
+  state.autoScroll = true;
   updateComposerMode();
   syncLiveBarForCurrentSession();
   renderEmptyState();
-  await loadSessions();
+  renderSessionList();
+  try {
+    const res = await fetch('/api/sessions', { method: 'POST' });
+    if (res.ok) {
+      const d = await res.json();
+      if (d.id && state.sessionId === localSid && !state.activeStreams.has(localSid)) {
+        state.sessionId = d.id;
+        try { localStorage.setItem('da_active_session', d.id); } catch {}
+      }
+    }
+  } catch {}
+  loadSessions().catch(() => {});
 }
 
 /* ---------- Streaming Chat & Steer ---------- */
@@ -2254,32 +2313,90 @@ async function sendMessage() {
   box.value = ''; autoResize();
   state.pendingImages = [];
   renderAttachStrip();
-  appendUserMessage(text || '（已发送图片）', imagesToSend);
+  state.autoScroll = true;
+  const userDisplay = text || '（已发送图片）';
+  appendUserMessage(userDisplay, imagesToSend);
   const asst = createAssistantMessage();
+
+  // Immediately register brand-new chat session in sidebar so user can switch to New Chat
+  // and still see / jump back to this running conversation!
+  if (modeToSend === 'chat' && !state.sessions.some(s => s.id === sidToSend)) {
+    state.sessions.unshift({
+      id: sidToSend,
+      title: (userDisplay.split('\n')[0] || '新对话').slice(0, 40),
+      message_count: 1,
+      updated_at: Date.now() / 1000,
+      running: true,
+    });
+  }
 
   const abortCtrl = new AbortController();
   const streamStartTs = Date.now();
-  const streamEntry = { abortCtrl, startTs: streamStartTs, phaseText: '模型思考中…', asst };
+  const streamEntry = {
+    abortCtrl,
+    startTs: streamStartTs,
+    phaseText: '模型思考中…',
+    asst,
+    userMsg: userDisplay,
+    userImages: imagesToSend,
+  };
   state.activeStreams.set(sidToSend, streamEntry);
   updateComposerMode();
   syncLiveBarForCurrentSession();
   renderSessionList();
 
+  await _runSseLoop({
+    url: '/api/chat/stream',
+    fetchOpts: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sidToSend, mode: modeToSend, message: text, images: imagesToSend }),
+      signal: abortCtrl.signal,
+    },
+    sidToSend,
+    modeToSend,
+    asst,
+    streamEntry,
+  });
+}
+
+async function attachToRunningSession(sidToSend, asst, streamStartTs, userMsg = '') {
+  if (state.activeStreams.has(sidToSend)) return;
+  const abortCtrl = new AbortController();
+  const streamEntry = {
+    abortCtrl,
+    startTs: streamStartTs || Date.now(),
+    phaseText: '已恢复后台运行流…',
+    asst,
+    userMsg,
+    userImages: [],
+  };
+  state.activeStreams.set(sidToSend, streamEntry);
+  updateComposerMode();
+  syncLiveBarForCurrentSession();
+  renderSessionList();
+
+  await _runSseLoop({
+    url: `/api/chat/events/${encodeURIComponent(sidToSend)}`,
+    fetchOpts: { method: 'GET', signal: abortCtrl.signal },
+    sidToSend,
+    modeToSend: 'chat',
+    asst,
+    streamEntry,
+  });
+}
+
+async function _runSseLoop({ url, fetchOpts, sidToSend, modeToSend, asst, streamEntry }) {
   const setLivePhase = (txt) => {
     streamEntry.phaseText = txt;
     if (getActiveSid() === sidToSend) {
       syncLiveBarForCurrentSession();
     }
   };
-  setLivePhase('模型思考中…');
+  setLivePhase(streamEntry.phaseText || '模型思考中…');
 
   try {
-    const resp = await fetch('/api/chat/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: sidToSend, mode: modeToSend, message: text, images: imagesToSend }),
-      signal: abortCtrl.signal,
-    });
+    const resp = await fetch(url, fetchOpts);
     if (!resp.ok) {
       const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
       asst.showError(err.error || `HTTP ${resp.status}`);
@@ -2302,15 +2419,24 @@ async function sendMessage() {
         let ev;
         try { ev = JSON.parse(raw); } catch { continue; }
         const d = ev.data || {};
+        if (ev.type === 'run_meta') {
+          if (d.started_at) streamEntry.startTs = Math.round(d.started_at * 1000);
+          continue;
+        }
         if (ev.type === 'reasoning_delta') { setLivePhase('深度思考中…'); asst.appendReasoning(d.delta || ''); }
         else if (ev.type === 'tool_start') { setLivePhase(`正在执行 ${d.tool || '工具'}…`); asst.addToolStart(d.id, d.tool, d.args); }
         else if (ev.type === 'tool_end') { setLivePhase('分析工具结果，继续思考中…'); asst.updateToolEnd(d.id, d.tool, d.is_error, d.preview); }
         else if (ev.type === 'tool_blocked') { setLivePhase('安全护栏已拦截，正在调整方案…'); asst.updateToolEnd(d.id, d.tool, true, null, d.reason); }
         else if (ev.type === 'text_delta') { setLivePhase('正在生成回答…'); asst.appendText(d.delta || ''); }
+        else if (ev.type === 'cancelled') {
+          asst.finishReasoning();
+          asst.collapseTrace(((Date.now() - streamEntry.startTs) / 1000).toFixed(1));
+          showToast('已停止当前对话');
+        }
         else if (ev.type === 'error') asst.showError(d.error || '未知错误');
         else if (ev.type === 'turn_end') {
           asst.finishReasoning();
-          const sec = ((Date.now() - streamStartTs) / 1000).toFixed(1);
+          const sec = ((Date.now() - streamEntry.startTs) / 1000).toFixed(1);
           asst.collapseTrace(sec);
           asst.showOntologyMeta(d.certified_entries || [], d.new_drafts || [], d.active_skill || null);
         }
@@ -2318,7 +2444,7 @@ async function sendMessage() {
     }
   } catch (e) {
     if (e.name !== 'AbortError') asst.showError(e.message || String(e));
-    else { asst.finishReasoning(); asst.collapseTrace(((Date.now() - streamStartTs) / 1000).toFixed(1)); }
+    else { asst.finishReasoning(); asst.collapseTrace(((Date.now() - streamEntry.startTs) / 1000).toFixed(1)); }
   } finally {
     state.activeStreams.delete(sidToSend);
     updateComposerMode();
@@ -2454,9 +2580,17 @@ $('inputBox').addEventListener('keydown', (e) => {
     sendMessage();
   }
 });
-$('sendBtn').onclick = () => {
+$('sendBtn').onclick = async () => {
   const cur = getCurrentStream();
   if (cur && cur.abortCtrl) {
+    const sid = getActiveSid();
+    try {
+      await fetch('/api/chat/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid }),
+      });
+    } catch {}
     cur.abortCtrl.abort();
   } else {
     sendMessage();
@@ -2532,7 +2666,15 @@ if (localStorage.getItem('da_theme') === 'dark') {
 (async function init() {
   await loadStatus();
   await loadSessions();
-  if (state.sessions.length) {
+  let savedSid = null;
+  try { savedSid = localStorage.getItem('da_active_session'); } catch {}
+  const matchSaved = savedSid && state.sessions.find(s => s.id === savedSid);
+  const runningSess = state.sessions.find(s => s.running);
+  if (matchSaved) {
+    await selectSession(matchSaved.id);
+  } else if (runningSess) {
+    await selectSession(runningSess.id);
+  } else if (state.sessions.length) {
     await selectSession(state.sessions[0].id);
   } else {
     await createNewSession();

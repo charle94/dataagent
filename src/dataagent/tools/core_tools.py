@@ -34,7 +34,10 @@ READ_MAX_BYTES = 10 * 1024 * 1024
 WRITE_MAX_CHARS = 200_000
 
 
-_SIMPLE_DESCRIBE_RE = re.compile(r"^\s*(?:describe|desc)\s+[`\"']?([\w.\-]+)[`\"']?\s*$", re.IGNORECASE)
+_SIMPLE_DESCRIBE_RE = re.compile(
+    r"^\s*(?:describe|desc)\s+(?:(?:formatted|extended)\s+)?([`\"']?[\w\-]+[`\"']?(?:\.[`\"']?[\w\-]+[`\"']?)?)\s*$",
+    re.IGNORECASE,
+)
 _SHOW_PARTITIONS_RE = re.compile(r"^\s*show\s+partitions\s+[`\"']?([\w.\-]+)[`\"']?\s*$", re.IGNORECASE)
 
 
@@ -55,9 +58,10 @@ class ToolRuntime:
     known_tables: set[str] = field(default_factory=set)
     profile_cache: TableProfileCache | None = None
     ontology_store: OntologyStore | None = None
+    skip_table_discovery: bool = False
 
     def __post_init__(self) -> None:
-        if not self.known_tables:
+        if not self.known_tables and not self.skip_table_discovery:
             self.known_tables = {t.lower() for t in self.conn.list_table_names()}
         if self.profile_cache is None:
             ttl = 86400.0 if self.conn.dialect == "hive" else 3600.0
@@ -265,8 +269,16 @@ def build_core_tools(rt: ToolRuntime) -> list[ToolSpec]:
         if not guard.ok:
             return ToolResult(content=f"SQL 安全拦截: {guard.error}", is_error=True)
 
-        if not guard.is_metadata_query and rt.known_tables:
-            unknown = [t for t in guard.tables if t.lower() not in rt.known_tables]
+        # Only enforce local known_tables pre-check on single-DB local engines (e.g. DuckDB/SQLite).
+        # On multi-DB warehouses like Impala (dialect='hive'), SHOW TABLES only lists the default DB,
+        # so cross-DB tables (dwd.*/dws.*/dim.*/ods.*) must be validated by Impala itself.
+        if not guard.is_metadata_query and dialect != "hive" and rt.known_tables:
+            unknown = [
+                t
+                for t in guard.tables
+                if t.lower() not in rt.known_tables
+                and t.split(".")[-1].lower() not in rt.known_tables
+            ]
             if unknown:
                 return ToolResult(
                     content=(
@@ -280,7 +292,7 @@ def build_core_tools(rt: ToolRuntime) -> list[ToolSpec]:
         if guard.is_metadata_query and rt.profile_cache is not None:
             m_desc = _SIMPLE_DESCRIBE_RE.match(guard.sql)
             if m_desc:
-                tbl_name = m_desc.group(1)
+                tbl_name = m_desc.group(1).replace("`", "").replace('"', "").replace("'", "").strip()
                 prof, perr = await asyncio.to_thread(
                     rt.profile_cache.get_or_profile,
                     rt.conn,
@@ -294,6 +306,8 @@ def build_core_tools(rt: ToolRuntime) -> list[ToolSpec]:
                         meta={"sql": guard.sql},
                     )
                 assert prof is not None
+                rt.known_tables.add(tbl_name.lower())
+                rt.known_tables.add(tbl_name.split(".")[-1].lower())
                 return ToolResult(
                     content=prof.to_markdown(),
                     meta={

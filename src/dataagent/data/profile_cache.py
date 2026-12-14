@@ -130,6 +130,7 @@ class TableProfileCache:
                             sample_pool=sample_pool or samples,
                             cached_at=cached_at,
                             from_cache=True,
+                            distinct_ratios=distinct_ratios,
                         )
         except Exception:
             pass
@@ -156,6 +157,18 @@ class TableProfileCache:
             if loaded is not None:
                 self._mem[key] = loaded
                 return loaded
+        # Fallback: match qualified db.table cache entries by short table name (or vice versa)
+        short_key = key.split(".")[-1]
+        if self.cache_dir.is_dir():
+            for p in sorted(self.cache_dir.glob("table_*.yaml")):
+                loaded = self._load_file(p, fallback_name=p.stem[len("table_"):])
+                if loaded is None:
+                    continue
+                lt = loaded.table.strip().lower()
+                if lt == key or lt.split(".")[-1] == short_key:
+                    self._mem[key] = loaded
+                    self._mem[lt] = loaded
+                    return loaded
         return None
 
     def load_all_cached(self) -> dict[str, TableProfile]:

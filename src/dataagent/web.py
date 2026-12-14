@@ -10,6 +10,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -101,8 +102,56 @@ def _list_sessions(cfg: ProjectConfig) -> list[dict[str, Any]]:
     return out
 
 
+@dataclass
+class SessionRun:
+    """Decoupled background execution state for a running chat/setup turn.
+
+    Runs in an independent asyncio.Task so browser refresh or tab switching
+    never cancels an in-flight agent turn. Reconnecting clients replay buffered
+    events and seamlessly subscribe to remaining live events.
+    """
+
+    session_id: str
+    mode: str
+    user_message: str
+    started_at: float = field(default_factory=time.time)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    done: bool = False
+    task: asyncio.Task[None] | None = None
+    subscribers: set[asyncio.Queue[dict[str, Any] | None]] = field(default_factory=set)
+
+    def publish(self, payload: dict[str, Any] | None) -> None:
+        if payload is not None:
+            ev_type = payload.get("type")
+            # Coalesce consecutive streaming text/reasoning deltas in replay buffer
+            # so re-attaching after refresh is instant while live subscribers get raw deltas.
+            if (
+                ev_type in {"text_delta", "reasoning_delta"}
+                and self.events
+                and self.events[-1].get("type") == ev_type
+            ):
+                prev_data = self.events[-1].get("data")
+                cur_delta = (payload.get("data") or {}).get("delta") or ""
+                if isinstance(prev_data, dict):
+                    prev_data["delta"] = str(prev_data.get("delta") or "") + str(cur_delta)
+            else:
+                self.events.append(
+                    {
+                        "type": ev_type,
+                        "data": dict(payload.get("data") or {}),
+                        "session_id": payload.get("session_id"),
+                        "mode": payload.get("mode"),
+                    }
+                )
+        for q in list(self.subscribers):
+            try:
+                q.put_nowait(payload)
+            except Exception:
+                pass
+
+
 class WebRuntimeState:
-    """Holds shared DataConnector, per-session DataAgent instances, and setup-mode AgentLoops."""
+    """Holds shared DataConnector, per-session DataAgent instances, setup loops, and background runs."""
 
     def __init__(
         self,
@@ -119,12 +168,21 @@ class WebRuntimeState:
                 self.conn = open_connector(cfg)
             except Exception as e:
                 self.conn_error = str(e)
+        self.cached_tables: list[str] = []
+        self._tables_loaded: bool = False
+        if self.conn is not None:
+            try:
+                self.cached_tables = self.conn.list_table_names()
+                self._tables_loaded = True
+            except Exception:
+                self.cached_tables = []
         self.llm_factory = llm_factory
         self.llm: LLMProvider = (
             llm_factory(cfg) if llm_factory else OpenAICompatLLM(cfg.model)
         )
         self.agents: dict[str, DataAgent] = {}
         self.setup_loops: dict[str, AgentLoop] = {}
+        self.active_runs: dict[str, SessionRun] = {}
 
     def get_agent(self, session_id: str) -> DataAgent:
         sid = _safe_session_id(session_id)
@@ -132,14 +190,85 @@ class WebRuntimeState:
             if self.conn is None:
                 self.conn = open_connector(self.cfg)
                 self.conn_error = None
+            # Pass cached table names so creating a new session never blocks the event loop
+            # on Impala's serial JDBC lock while another session is running a query.
             self.agents[sid] = DataAgent(
                 cfg=self.cfg,
                 conn=self.conn,
                 llm=self.llm,
                 session_id=sid,
                 persist_session=True,
+                known_tables=set(self.cached_tables),
             )
         return self.agents[sid]
+
+    def start_run(
+        self,
+        sid: str,
+        mode: str,
+        message: str,
+        stream_iter: AsyncIterator[Any],
+    ) -> SessionRun:
+        run = SessionRun(session_id=sid, mode=mode, user_message=message)
+        self.active_runs[sid] = run
+
+        async def _runner() -> None:
+            try:
+                async for ev in stream_iter:
+                    run.publish(
+                        {
+                            "type": ev.type,
+                            "data": ev.data,
+                            "session_id": sid,
+                            "mode": mode,
+                        }
+                    )
+                    # Hot-reload data source automatically after apply_config writes dataagent.yaml
+                    if (
+                        mode == "setup"
+                        and ev.type == "tool_end"
+                        and ev.data.get("tool") == "apply_config"
+                        and not ev.data.get("is_error")
+                    ):
+                        await asyncio.to_thread(self.reload_source)
+            except asyncio.CancelledError:
+                run.publish(
+                    {
+                        "type": "cancelled",
+                        "data": {"reason": "用户已手动停止"},
+                        "session_id": sid,
+                        "mode": mode,
+                    }
+                )
+            except Exception as e:
+                run.publish(
+                    {
+                        "type": "error",
+                        "data": {"error": str(e)},
+                        "session_id": sid,
+                        "mode": mode,
+                    }
+                )
+            finally:
+                run.done = True
+                run.publish(None)
+                if self.active_runs.get(sid) is run:
+                    del self.active_runs[sid]
+
+        run.task = asyncio.create_task(_runner())
+        return run
+
+    async def stop_run(self, sid: str) -> bool:
+        run = self.active_runs.get(sid)
+        if run is None:
+            return False
+        if run.task is not None and not run.task.done():
+            run.task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(run.task), timeout=2.0)
+            except Exception:
+                pass
+        return True
 
     def get_setup_loop(self, session_id: str) -> AgentLoop:
         sid = _safe_session_id(session_id)
@@ -162,6 +291,8 @@ class WebRuntimeState:
         try:
             self.conn = open_connector(self.cfg)
             tables = self.conn.list_table_names()
+            self.cached_tables = tables
+            self._tables_loaded = True
             self.conn_error = None
             return True, tables, None
         except Exception as e:
@@ -187,6 +318,10 @@ class WebRuntimeState:
             pass
 
     async def aclose(self) -> None:
+        for run in list(self.active_runs.values()):
+            if run.task is not None and not run.task.done():
+                run.task.cancel()
+        self.active_runs.clear()
         try:
             await self.llm.aclose()
         except Exception:
@@ -223,19 +358,39 @@ def create_web_app(
         dialect = "disconnected"
         if state.conn is not None:
             dialect = state.conn.dialect
-            try:
-                tables = await asyncio.to_thread(state.conn.list_table_names)
-            except Exception as e:
-                state.conn_error = str(e)
+            if dialect == "hive" and (state._tables_loaded or state.active_runs):
+                tables = list(state.cached_tables)
+            else:
+                try:
+                    tables = await asyncio.to_thread(state.conn.list_table_names)
+                    state.cached_tables = tables
+                    state._tables_loaded = True
+                except Exception as e:
+                    state.conn_error = str(e)
+        cached_profs = TableProfileCache(cache_dir=state.cfg.ontology_path() / "_cache").load_all_cached()
+        cached_table_keys: set[str] = set()
+        merged_tables: list[str] = list(tables)
+        existing_low = {t.lower() for t in merged_tables}
+        for prof in cached_profs.values():
+            pt = prof.table.strip()
+            if not pt:
+                continue
+            pt_low = pt.lower()
+            pt_short = pt_low.split(".")[-1]
+            cached_table_keys.add(pt_low)
+            cached_table_keys.add(pt_short)
+            if pt_low not in existing_low and pt_short not in existing_low:
+                merged_tables.append(pt)
+                existing_low.add(pt_low)
         onto = _list_ontology_files(state.cfg)
         onto_idx = OntologyIndex(state.cfg.ontology_path())
-        coverage = onto_idx.coverage_stats(set(tables))
+        coverage = onto_idx.coverage_stats(set(merged_tables))
         return JSONResponse(
             {
                 "dialect": dialect,
                 "conn_error": state.conn_error,
-                "tables": tables,
-                "cached_tables": sorted(TableProfileCache(cache_dir=state.cfg.ontology_path() / "_cache").load_all_cached().keys()),
+                "tables": merged_tables,
+                "cached_tables": sorted(cached_table_keys),
                 "history_count": _count_history_files(state.cfg),
                 "ontology": {
                     "certified_count": len(onto["certified"]),
@@ -342,8 +497,71 @@ def create_web_app(
             }
         )
 
+    def _sse_response_for_run(run: SessionRun, replay: bool = False) -> StreamingResponse:
+        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        backlog: list[dict[str, Any]] = []
+        if replay:
+            backlog.append(
+                {
+                    "type": "run_meta",
+                    "data": {
+                        "user_message": run.user_message,
+                        "started_at": run.started_at,
+                    },
+                    "session_id": run.session_id,
+                    "mode": run.mode,
+                }
+            )
+            backlog.extend(list(run.events))
+        if not run.done:
+            run.subscribers.add(q)
+
+        async def event_gen() -> AsyncIterator[str]:
+            try:
+                for item in backlog:
+                    yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+                if not run.done:
+                    while True:
+                        ev = await q.get()
+                        if ev is None:
+                            break
+                        yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+            finally:
+                # Browser refresh/disconnect only removes this SSE subscriber;
+                # the decoupled background SessionRun.task keeps running!
+                run.subscribers.discard(q)
+
+        return StreamingResponse(
+            event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     async def api_sessions_list(_request: Request) -> Response:
-        return JSONResponse({"sessions": _list_sessions(state.cfg)})
+        sessions = _list_sessions(state.cfg)
+        by_id = {s["id"]: s for s in sessions}
+        for s in sessions:
+            s["running"] = s["id"] in state.active_runs
+        # Include brand-new running chat sessions whose first turn hasn't flushed to disk yet
+        for sid, run in state.active_runs.items():
+            if run.mode == "chat" and sid not in by_id:
+                title = (run.user_message.strip().splitlines()[0][:40] if run.user_message.strip() else "新对话")
+                sessions.insert(
+                    0,
+                    {
+                        "id": sid,
+                        "title": title,
+                        "message_count": 1,
+                        "updated_at": run.started_at,
+                        "running": True,
+                    },
+                )
+        return JSONResponse({"sessions": sessions})
 
     async def api_sessions_create(_request: Request) -> Response:
         sid = f"s_{int(time.time())}_{uuid.uuid4().hex[:6]}"
@@ -352,18 +570,31 @@ def create_web_app(
     async def api_session_get(request: Request) -> Response:
         sid = _safe_session_id(request.path_params.get("session_id"))
         path = state.cfg.sessions_path() / f"{sid}.jsonl"
+        run = state.active_runs.get(sid)
         if not path.is_file():
-            return JSONResponse({"id": sid, "messages": []})
+            return JSONResponse(
+                {
+                    "id": sid,
+                    "messages": [],
+                    "running": run is not None,
+                    "active_user_message": run.user_message if run else None,
+                    "started_at": run.started_at if run else None,
+                }
+            )
         log = SessionLog(path=path)
         return JSONResponse(
             {
                 "id": sid,
                 "messages": [m.model_dump() for m in log.messages],
+                "running": run is not None,
+                "active_user_message": run.user_message if run else None,
+                "started_at": run.started_at if run else None,
             }
         )
 
     async def api_session_delete(request: Request) -> Response:
         sid = _safe_session_id(request.path_params.get("session_id"))
+        await state.stop_run(sid)
         if sid in state.agents:
             state.agents[sid].reset()
             del state.agents[sid]
@@ -402,6 +633,9 @@ def create_web_app(
         sid = _safe_session_id(body.get("session_id"))
         mode = str(body.get("mode") or "chat").strip().lower()
 
+        if sid in state.active_runs and not state.active_runs[sid].done:
+            return JSONResponse({"error": "当前会话正在运行中，请使用中途纠偏或等待完成"}, status_code=409)
+
         if mode == "setup":
             loop = state.get_setup_loop(sid)
             stream_iter = loop.run_turn(message, images=images)
@@ -415,36 +649,23 @@ def create_web_app(
                 )
             stream_iter = agent.stream(message, images=images)
 
-        async def event_gen() -> AsyncIterator[str]:
-            try:
-                async for ev in stream_iter:
-                    payload = json.dumps(
-                        {"type": ev.type, "data": ev.data, "session_id": sid, "mode": mode},
-                        ensure_ascii=False,
-                    )
-                    yield f"data: {payload}\n\n"
-                    # Hot-reload data source automatically after apply_config writes dataagent.yaml
-                    if (
-                        mode == "setup"
-                        and ev.type == "tool_end"
-                        and ev.data.get("tool") == "apply_config"
-                        and not ev.data.get("is_error")
-                    ):
-                        await asyncio.to_thread(state.reload_source)
-            except Exception as e:
-                err = json.dumps({"type": "error", "data": {"error": str(e)}}, ensure_ascii=False)
-                yield f"data: {err}\n\n"
-            yield "data: [DONE]\n\n"
+        run = state.start_run(sid=sid, mode=mode, message=message, stream_iter=stream_iter)
+        return _sse_response_for_run(run, replay=False)
 
-        return StreamingResponse(
-            event_gen(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
+    async def api_chat_events(request: Request) -> Response:
+        sid = _safe_session_id(request.path_params.get("session_id"))
+        run = state.active_runs.get(sid)
+        if run is None:
+            async def empty_gen() -> AsyncIterator[str]:
+                yield "data: [DONE]\n\n"
+            return StreamingResponse(empty_gen(), media_type="text/event-stream")
+        return _sse_response_for_run(run, replay=True)
+
+    async def api_chat_stop(request: Request) -> Response:
+        body = await request.json()
+        sid = _safe_session_id(body.get("session_id"))
+        stopped = await state.stop_run(sid)
+        return JSONResponse({"ok": True, "stopped": stopped})
 
     async def api_chat_steer(request: Request) -> Response:
         body = await request.json()
@@ -735,6 +956,8 @@ def create_web_app(
         Route("/api/sessions/{session_id}", api_session_get, methods=["GET"]),
         Route("/api/sessions/{session_id}", api_session_delete, methods=["DELETE"]),
         Route("/api/chat/stream", api_chat_stream, methods=["POST"]),
+        Route("/api/chat/events/{session_id}", api_chat_events, methods=["GET"]),
+        Route("/api/chat/stop", api_chat_stop, methods=["POST"]),
         Route("/api/chat/steer", api_chat_steer, methods=["POST"]),
         Route("/api/ontology", api_ontology_list, methods=["GET"]),
         Route("/api/ontology/file", api_ontology_file, methods=["GET"]),
