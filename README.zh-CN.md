@@ -3,30 +3,122 @@
 [English](README.md) | **简体中文**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Release v0.3.2](https://img.shields.io/badge/Release-v0.3.2-blue)](https://github.com/charle94/dataagent/releases/tag/v0.3.2)
-[![Tests](https://img.shields.io/badge/Tests-49%20Passed-brightgreen)](#实测战绩)
+[![Release v0.3.5](https://img.shields.io/badge/Release-v0.3.5-blue)](https://github.com/charle94/dataagent/releases/tag/v0.3.5)
+[![CI](https://github.com/charle94/dataagent/actions/workflows/ci.yml/badge.svg)](https://github.com/charle94/dataagent/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-65%20Passed-brightgreen)](#开发)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **Every Query Builds Your Moat. 每一次查询，都在沉淀企业专属语义护城河。**  
-> **Day 1 即问即答**——无需半年语义建模，让每一次验证过的分析自动复利为企业可沉淀、可认证的业务知识资产。
+DataAgent 是面向数仓与本地文件数据集的本地数据分析智能体。它用五个工具回答业务问题——`run_sql`、`run_python`、`rg`、`read_file`、`write_file`——并把经过验证的表、指标和关联定义沉淀为本体草稿，供人工认证。
 
-- **`94.1%` 真实数据正确率**：KramaBench `wildfire` 17 道跨表复杂实测题拿下 **`16 / 17`**（实测抓出 NOAA 官方数据字典 `0/1` 编码写反的原始缺陷）。
-- **`10×` 重复分析提速**：已认证本体热启动耗时从 `105.7s` 压至 **`10.5s`**（仅 `1` 次 SQL + `1` 次 Python），越用越快、越用越准。
-- **`60 秒` 离线落地**：支持 macOS、Linux 与完全断网的 Windows 10 内网——零 Postgres、零向量库运维、零云端依赖。
+- **`94.1%` 正确率**：KramaBench `wildfire` **16 / 17** 道跨表题，其中包含 Agent 依据原始数据发现的 NOAA 数据字典编码错误。
+- **`10×` 重复分析提速**：`wildfire-hard-16` 在认证本体后由 **105.7s 降至 10.5s**（`1` 次 SQL + `1` 次 Python）。
+- **`60 秒` 离线落地**：支持 macOS、Linux 与断网 Windows 10，无需 Postgres、向量库或云端控制面。
 
 ![DataAgent Progressive Ontology Value Proposition](docs/value-proposition.jpg)
 
 ---
 
-## 60 秒快速上手
+## 架构
 
-### 方式一：一键发行包（零配置）
+```mermaid
+flowchart TB
+  UI["Web 工作台 / CLI"] --> RT["runtime.DataAgent"]
+  RT --> LOOP["kernel/loop"]
+  LOOP <--> LLM["兼容 OpenAI 协议的 LLM"]
+  LOOP --> TOOLS["5 个工具"]
 
-前往 **[Releases · v0.3.2](https://github.com/charle94/dataagent/releases/tag/v0.3.2)** 直接下载：
-- **macOS（`dataagent-macos.zip`）** —— 解压双击即可启动。
-- **Windows 10 离线便携版（`dataagent-win10-portable.zip`）** —— 100% 断网可用（内置 Python、Impala Kerberos / JDK 8、机器学习与 Excel 套件），解压即跑。
+  TOOLS --> SQL["run_sql"]
+  SQL --> GUARD["sql_guard"]
+  GUARD --> DUCK["DuckDB：CSV / Parquet / SQLite"]
+  GUARD --> IMPALA["Impala JDBC / Kerberos"]
 
-### 方式二：源码启动
+  TOOLS --> PY["run_python 沙箱"]
+  TOOLS --> RG["rg"]
+  RG --> HIST["history/"]
+  TOOLS --> RF["read_file"]
+  TOOLS --> WF["write_file"]
+
+  RT --> JG["join_graph"]
+  RT --> ONTO["本体草稿 → 认证"]
+  RT --> SK["skills/"]
+  WF --> ONTO
+  RF --> ONTO
+  RF --> SK
+  RG --> ONTO
+  RG --> SK
+```
+
+Web UI 与 CLI 都会构造 `DataAgent` 运行时。每一轮对话经过 `kernel/loop`：流式输出模型结果、执行工具调用，并支持中途纠偏。`run_sql` 只读，语句先经 `sql_guard` 校验，再交给 DuckDB 或 Impala。`run_python` 在离线沙箱中执行。`rg`、`read_file`、`write_file` 作用于 `history/`、`ontology/`、`skills/`、`outputs/` 等工作区文件。
+
+运行时还会加载：
+
+- **`join_graph`**：从历史 SQL、样例值重合和字典表挖掘关联边。
+- **渐进式本体**：`ontology/drafts/` 中的草稿可认证到 `ontology/certified/`，认证定义优先。
+- **`skills/`**：内置与用户安装的分析手册，可按需读取，也可用 `/技能名` 激活。
+
+![DataAgent Architecture](docs/architecture.jpg)
+
+---
+
+## 功能
+
+### 五个工具
+
+| 工具 | 作用 |
+|---|---|
+| `run_sql` | 对 DuckDB 或 Impala 执行只读 SQL。结果会缓存；可选 `export_file` 将 CSV 或 Excel 写到 `outputs/`。 |
+| `run_python` | 离线沙箱，内置 pandas、NumPy、SciPy、scikit-learn、matplotlib 与 Excel 辅助函数，支持带密码的工作簿。 |
+| `rg` | 在 `ontology/`、`history/`、`skills/`、`outputs/` 中检索已有口径与历史查询。 |
+| `read_file` | 在工作区沙箱内读取文件或列出目录。 |
+| `write_file` | 写入本体草稿或分析产物，不会覆盖已认证本体。 |
+
+### 内置技能
+
+`dataagent init` 会把仓库中的 `skills/` 复制到项目目录：
+
+| 技能 | 用途 |
+|---|---|
+| `vintage-cohort` | 静态池 Vintage / 同期群分析，处理右删失与核销口径。 |
+| `scorecard-ml` | 二分类评分卡建模，含泄漏检查、OOT 切分、IV/WOE、AUC/KS/PSI。 |
+| `strategy-swap-analysis` | 规则新增 / 替换评估，含 Swap-In / Swap-Out 分析。 |
+| `root-cause-drilldown` | 指标异动下钻，先排除假异动，再做比率 / 结构拆解。 |
+| `impala_dialect` | Impala / Hive 方言与大表查询规则。 |
+| `init_setup` | 配置模式下的模型、数据源与 Kerberos 检查清单。 |
+| `progressive_ontology` | 编写 `ontology/drafts/` 时使用的正式本体草稿规范。 |
+
+在对话中输入 `/vintage-cohort`（或 `\vintage-cohort`）即可激活技能。Web UI 也可以列出、编辑、启用、停用和安装技能。
+
+### Web 工作台
+
+`dataagent web` 从 `src/dataagent/static/index.html` 提供本地界面：
+
+- 拖拽上传数据文件（`.csv`、`.tsv`、`.xlsx`、`.xls`、`.parquet`、`.json`、`.jsonl`）、历史 SQL（`.sql`）和技能包（`.md`、`.zip`）。
+- 通过粘贴（`Ctrl+V` / `Cmd+V`）、拖拽或附件按钮输入图片，每条消息最多 4 张。
+- 通过 **中途纠偏** / `POST /api/chat/steer` 在不中断当前轮次的情况下补充口径。
+- 后台运行可在刷新页面后继续。服务端把该轮对话放在独立任务中执行；浏览器通过 `GET /api/chat/events/{session_id}` 重新接入。只有点击 **停止** 才会取消运行。
+- 本体草稿审阅与一键认证，以及模型和 Impala / Kerberos 配置向导。
+
+DuckDB 会把 CSV、Parquet、SQLite 自动注册为表。Excel（含加密工作簿）通过 `run_python` 读取。
+
+### 数据源
+
+- 本地文件，经 DuckDB 查询。
+- Impala / Hive JDBC，支持 Kerberos（`pip install -e ".[jdbc]"`，并准备厂商 JAR、`krb5.conf` 与 keytab）。
+
+---
+
+## 快速开始
+
+### 方式一：发行包
+
+前往 **[Releases · v0.3.5](https://github.com/charle94/dataagent/releases/tag/v0.3.5)** 下载：
+
+- **macOS（`dataagent-macos.zip`）** — 解压后启动。
+- **Windows 10 离线包（`dataagent-win10-portable.zip`）** — 断网便携包，内置 Python、Impala Kerberos / JDK 8 支持，以及机器学习与 Excel 组件。
+
+### 方式二：从源码启动，使用仓库自带示例
+
+仓库在 `examples/sample_data/` 提供信贷小样本（`customers.csv`、`loans.csv`、`loans.parquet`、`payments.sqlite`），并在 `examples/history_code/` 提供对应的模拟历史 SQL 与备注。
 
 ```bash
 git clone https://github.com/charle94/dataagent.git
@@ -34,60 +126,52 @@ cd dataagent
 
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e .
+
+# 默认会把示例数据复制到 data/sample/，历史文件复制到 history/
+dataagent init --project .
+
+export DEEPSEEK_API_KEY=your-key   # 也可在 Web UI 设置中填写
+dataagent check-source --project .
 dataagent web --project . --open
 ```
 
----
+已核实的 `init` 行为：
 
-## 怎么用（三步跑通）
+- `dataagent init` 默认启用 `--with-sample`。它会创建 `data/`、`ontology/drafts/`、`ontology/certified/`、`history/`、`skills/`、`outputs/`、`drivers/`，把 `examples/sample_data/` 复制到 `data/sample/`，把 `examples/history_code/` 复制到 `history/`，复制内置技能，并写入 `dataagent.yaml`（`sources.paths = ["data/sample"]`）。
+- `dataagent init --no-with-sample` 创建相同目录，但 `data/` 为空，数据源指向 `data/`。
+- 示例初始化后执行 `dataagent check-source --project .`，会列出 `customers`、`loans`、`payments`。
 
-### 1. 放入数据与模型接口
-- 把 CSV、Parquet 或 Excel 文件（含带密码加密的 `.xlsx`）放入 `data/` 目录。
-- *（可选）* 把团队历史 SQL 或分析脚本放进 `history/`，DataAgent 会自动从中学习已有指标口径和表关联逻辑。
-- 在 Web 界面右上角点击「设置」，填入任意兼容 OpenAI / DeepSeek 协议的 `base_url` 和 `API Key`（仅保存在本地 `.dataagent/secrets.json`，绝不进入 Git）。
-- 如需连接企业 **Impala Kerberos** 集群，点击顶部切换到「配置向导」，系统会自动扫描 `drivers/` 下的 JDBC 驱动、`krb5.conf` 和 `.keytab` 完成配置。
+如果跳过 `init`，直接在仓库根目录运行 `dataagent web --project .`，且没有配置 `dataagent.yaml` 数据源时，连接器仍会加载 `examples/sample_data/`。历史检索需要 `history/`，该目录由 `init` 从 `examples/history_code/` 填充。
 
-### 2. 直接用自然语言提业务问题
-在同一场对话里一站式完成 SQL 查询、Python 建模、图表绘制与格式化 Excel 导出：
+随后可以提问，例如：
 
-- 「结合历史 SQL 口径，按放款月统计 90+ 逾期率，并导出格式化 Excel 报表。」
-- 「对 Q1 各地区 × 起火原因做卡方独立性检验，并画一张分布图。」
-- 「读取加密文件 `data/q4_book.xlsx`，用逻辑回归训练评分卡，输出 AUC 和 KS。」
-- 「对比 Q3 与 Q2 各渠道留存率，定位下跌主因并沉淀口径。」
+- 「按历史逾期率口径，统计各客户等级的当前不良率。」
+- 先输入 `/vintage-cohort`，再要求基于示例贷款与还款数据生成 Vintage 逾期矩阵。
 
-### 3. 一键认证，越用越快
-每次验证出新的表结构、指标口径或脏数据踩坑，系统都会在左侧边栏自动沉淀为本体草稿：
-1. 点击左侧草稿标签，在线查看或微调 YAML 定义。
-2. 点击 **「✅ 认证为正式本体」**，将其升级为不可覆写的黄金口径。
-3. 后续任何新会话自动优先命中已认证口径，零重复试错，速度最高提升 **10×**。
-
-### 三种运行方式
+### 其他运行方式
 
 ```bash
-# 1. 纯离线 Web 工作台（推荐）
-dataagent web --project . --open
-
-# 2. 终端交互对话
+# 终端多轮对话
 dataagent chat --project .
 
-# 3. 单次命令 / 脚本自动化集成
-dataagent ask --project . "按区域汇总营收 Top 5 并导出为 Excel"
+# 单次提问
+dataagent ask --project . "按状态汇总贷款余额并导出为 Excel"
+
+# 模型与数据源配置向导
+dataagent setup --project .
 ```
+
+API Key 从环境变量（`DEEPSEEK_API_KEY`、`DATAAGENT_API_KEY`、`OPENAI_API_KEY`）或 `.dataagent/secrets.json` 读取。参见 [`.env.example`](.env.example)。DataAgent 读取进程环境变量，不会自动加载 `.env` 文件。
 
 ---
 
-## 为什么选择 DataAgent？
+## 分析如何沉淀
 
-绝大多数 Text-to-SQL / BI Agent 在企业里用不起来，不是卡在**长达半年的前置语义建模**，就是陷入**永远失忆的重复踩坑**——每次都在重踩脏数据、断联字段和业务口径。
+1. 把 CSV、Parquet 或 SQLite 放到 `data/`（示例初始化后为 `data/sample/`）。可选的历史 SQL 与备注放到 `history/`。
+2. 提出业务问题。智能体先检索本体与历史，再核对表结构，然后执行 SQL，必要时再跑 Python。
+3. 新的表或指标定义写入 `ontology/drafts/`。在 Web 侧边栏审阅草稿并认证。后续轮次优先加载已认证定义。
 
-DataAgent 换了一种更轻、复利更强的解法：
-
-- **越用越强的渐进式本体**：第一天直接问数；经数据验证的表结构、业务口径与踩坑教训自动沉淀为 Git 可管理的草稿，在 Web 界面一键升级为不可覆写的「正式认证本体」。
-- **不止于 SQL，端到端分析与建模**：打通只读 SQL 与离线 Python 沙箱（`scikit-learn`、`scipy`、`pandas`、`matplotlib`），一站式完成统计检验、风控/机器学习建模、可视化图表与格式化 Excel 输出，并原生支持内存解密带密码 Excel。
-- **严谨接地气，绝不凭空猜数**：查询前先验证真实表结构，自动从历史 SQL 中挖掘关联逻辑，发现物理表变更自动提醒漂移，且始终优先遵循人工认证的黄金口径。
-- **零运维、真正适配企业内网**：纯本地文件 + 单文件离线 Web 工作台，无需 Docker、Postgres 或外部云服务，开箱支持本地文件（DuckDB）与企业 Impala Kerberos 集群。
-
-![DataAgent Architecture](docs/architecture.jpg)
+在已测的 `wildfire-hard-16` 路径上，认证步骤把耗时从 `105.7s` 降到 `10.5s`。
 
 ---
 
@@ -103,7 +187,7 @@ DataAgent 换了一种更轻、复利更强的解法：
 
 ### KramaBench `wildfire` 全量 17 题实测 — **16 / 17（94.1%）**
 
-在 `deepseek-flash` 上端到端实测全部 17 道本地可跑跨表题：**15 / 17 严格命中基准答案**，**16 / 17（94.1%）真实数据正确**（其中 `wildfire-hard-18` 实测抓出 NOAA 官方变量字典将 `0/1` 编码写反，Agent 依据原始数据给出了正确结论），同时配套 **49 / 49 项自动化工程测试全部通过**。
+在 `deepseek-flash` 上端到端实测全部 17 道本地可跑跨表题：**15 / 17 严格命中基准答案**，**16 / 17（94.1%）真实数据正确**（其中 `wildfire-hard-18` 实测抓出 NOAA 官方变量字典将 `0/1` 编码写反，Agent 依据原始数据给出了正确结论）。当前自动化测试为 **65 / 65 全部通过**。
 
 <details>
 <summary><b>展开查看全部 17 道 KramaBench wildfire 实测明细</b></summary>
@@ -135,11 +219,62 @@ DataAgent 换了一种更轻、复利更强的解法：
 
 ---
 
-## 企业内网与开发部署
+## 项目结构
 
-- **Impala Kerberos 接入**：`pip install -e ".[jdbc]"`（或直接使用 Windows 10 离线便携包）。
+```text
+dataagent/
+├── src/dataagent/          # 运行时、kernel loop、工具、连接器、Web UI
+│   ├── kernel/             # LLM 客户端、agent loop、会话日志
+│   ├── tools/              # run_sql、run_python、rg、read_file、write_file
+│   ├── data/               # DuckDB、Impala JDBC、SQL guard、join graph、Excel I/O
+│   ├── ontology/           # 草稿 / 认证存储与索引
+│   └── static/index.html   # 离线 Web 工作台
+├── skills/                 # 内置 SKILL.md 技能包与手册
+├── examples/
+│   ├── sample_data/        # customers、loans、payments
+│   └── history_code/       # 对应示例的模拟历史 SQL / 备注
+├── tests/                  # pytest 测试
+├── scripts/                # Windows 10 便携 / 离线包构建脚本
+├── docs/                   # 架构图与价值说明图
+├── pyproject.toml
+├── CHANGELOG.md
+└── .env.example
+```
+
+`dataagent init` 创建的项目还会包含 `data/`、`history/`、`ontology/`、`skills/`、`outputs/`、`drivers/` 和 `dataagent.yaml`。
+
+---
+
+## 设计取舍与后续计划
+
+**当前设计中的取舍**
+
+- 用五个通用工具，而不是庞大的专用工具目录。领域流程放在 `skills/` 与本体文件中。
+- 用渐进式本体，而不是强制先完成语义建模。第一天即可提问；认证后的 YAML 作为长期记忆。
+- 用本地文件和单进程 Web 服务，而不是数仓侧服务。断网安装更简单；并发以单进程内的会话为范围。
+- 只读 SQL 加沙箱 Python。智能体可以建模和导出，但不能从 `run_python` 打开网络套接字或执行系统命令。
+- 历史代码用于理解口径，不会当作最终查询直接执行。
+
+**基于当前限制的后续计划**
+
+- 处理 KramaBench `wildfire-hard-17` 未命中：当时使用的站点表与基准目标表不同。
+- 每次发版时同步版本元数据、README 徽章与 release tag。
+- 若后续加入打包或 JDBC 冒烟测试，再扩展当前 pytest CI 矩阵。
+
+---
+
+## 开发
+
+```bash
+pip install -e ".[dev]"
+python -m pytest -q
+```
+
+- **Impala Kerberos**：`pip install -e ".[jdbc]"`（或使用 Windows 10 离线便携包）。
 - **构建 Windows 10 离线包**：`python3 scripts/build_win10_portable.py`
-- **运行自动化测试**：`pip install -e ".[dev]" && PYTHONPATH=src pytest -v`
+- **变更记录**：[CHANGELOG.md](CHANGELOG.md)
+
+CI 会在 push 与 pull request 上，针对 Python 3.10、3.11、3.12 运行 `pytest`。
 
 ## 开源协议
 

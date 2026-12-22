@@ -3,30 +3,122 @@
 **English** | [简体中文](README.zh-CN.md)
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Release v0.3.2](https://img.shields.io/badge/Release-v0.3.2-blue)](https://github.com/charle94/dataagent/releases/tag/v0.3.2)
-[![Tests](https://img.shields.io/badge/Tests-49%20Passed-brightgreen)](#proven-results)
+[![Release v0.3.5](https://img.shields.io/badge/Release-v0.3.5-blue)](https://github.com/charle94/dataagent/releases/tag/v0.3.5)
+[![CI](https://github.com/charle94/dataagent/actions/workflows/ci.yml/badge.svg)](https://github.com/charle94/dataagent/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-65%20Passed-brightgreen)](#development)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **Every Query Builds Your Moat.**  
-> Ask complex warehouse questions on **Day 1**—and watch every verified answer compound into a reusable, human-certified semantic asset.
+DataAgent is a local data-analysis agent for warehouse and file-based datasets. It answers business questions with five tools — `run_sql`, `run_python`, `rg`, `read_file`, and `write_file` — then stores verified table, metric, and join definitions as draft ontology that a human can certify.
 
-- **`94.1%` Real-World Accuracy** on KramaBench `wildfire` (`16 / 17` multi-table tasks—even catching a raw data-dictionary bug in NOAA's official dataset).
-- **`10×` Faster Repeat Analysis** (`105.7s → 10.5s`, **1 SQL + 1 Python**) once verified insights are promoted to Certified Ontology.
-- **`60-Second` Offline Deploy** on macOS, Linux, or air-gapped Windows 10—no Postgres, no vector DB cluster, no cloud lock-in.
+- **`94.1%` accuracy** on KramaBench `wildfire`: **16 / 17** multi-table tasks, including a NOAA data-dictionary coding error the agent caught from the raw data.
+- **`10×` faster repeat analysis** on `wildfire-hard-16`: **105.7s → 10.5s** after the verified result was promoted to certified ontology (`1` SQL + `1` Python call).
+- **`60-second` offline setup** on macOS, Linux, or air-gapped Windows 10. No Postgres, vector database, or cloud control plane.
 
 ![DataAgent Progressive Ontology Value Proposition](docs/value-proposition.jpg)
 
 ---
 
-## Try It in 60 Seconds
+## Architecture
 
-### Option 1: One-Click Bundles (Zero Setup)
+```mermaid
+flowchart TB
+  UI["Web workbench / CLI"] --> RT["runtime.DataAgent"]
+  RT --> LOOP["kernel/loop"]
+  LOOP <--> LLM["OpenAI-compatible LLM"]
+  LOOP --> TOOLS["5 tools"]
 
-Download from **[Releases · v0.3.2](https://github.com/charle94/dataagent/releases/tag/v0.3.2)**:
-- **macOS (`dataagent-macos.zip`)** — Unzip and double-click to launch.
-- **Windows 10 Offline (`dataagent-win10-portable.zip`)** — 100% air-gapped portable bundle (embedded Python, Impala Kerberos / JDK 8, ML & Excel stack). Unzip and run.
+  TOOLS --> SQL["run_sql"]
+  SQL --> GUARD["sql_guard"]
+  GUARD --> DUCK["DuckDB: CSV / Parquet / SQLite"]
+  GUARD --> IMPALA["Impala JDBC / Kerberos"]
 
-### Option 2: From Source
+  TOOLS --> PY["run_python sandbox"]
+  TOOLS --> RG["rg"]
+  RG --> HIST["history/"]
+  TOOLS --> RF["read_file"]
+  TOOLS --> WF["write_file"]
+
+  RT --> JG["join_graph"]
+  RT --> ONTO["ontology drafts → certified"]
+  RT --> SK["skills/"]
+  WF --> ONTO
+  RF --> ONTO
+  RF --> SK
+  RG --> ONTO
+  RG --> SK
+```
+
+The Web UI and CLI both construct a `DataAgent` runtime. Each turn runs through `kernel/loop`, which streams model output, executes tool calls, and can accept a mid-run steer. `run_sql` is read-only: `sql_guard` validates the statement before DuckDB or Impala executes it. `run_python` runs in an offline sandbox. `rg`, `read_file`, and `write_file` operate on workspace files such as `history/`, `ontology/`, `skills/`, and `outputs/`.
+
+Alongside the tools, the runtime loads:
+
+- **`join_graph`**: join edges mined from history SQL, sample-value overlap, and dictionary tables.
+- **Progressive ontology**: drafts in `ontology/drafts/` can be certified into `ontology/certified/`. Certified definitions take precedence.
+- **`skills/`**: built-in and user-installed SOP manuals loaded on demand or via `/skill-name`.
+
+![DataAgent Architecture](docs/architecture.jpg)
+
+---
+
+## Features
+
+### Five tools
+
+| Tool | Role |
+|---|---|
+| `run_sql` | Read-only SQL against DuckDB or Impala. Results are cached; optional `export_file` writes CSV or Excel to `outputs/`. |
+| `run_python` | Offline sandbox with pandas, NumPy, SciPy, scikit-learn, matplotlib, and Excel helpers, including password-protected workbooks. |
+| `rg` | Search `ontology/`, `history/`, `skills/`, and `outputs/` for existing metric definitions and prior queries. |
+| `read_file` | Read a file or list a directory inside the workspace sandbox. |
+| `write_file` | Write ontology drafts or analysis artifacts. Certified ontology is not overwritten. |
+
+### Built-in skills
+
+`dataagent init` copies the repository `skills/` directory into the project:
+
+| Skill | Purpose |
+|---|---|
+| `vintage-cohort` | Static-pool vintage / cohort analysis with right-censoring and charge-off handling. |
+| `scorecard-ml` | Binary scorecard modeling with leakage checks, OOT split, IV/WOE, AUC/KS/PSI. |
+| `strategy-swap-analysis` | Rule add/replace evaluation with Swap-In / Swap-Out analysis. |
+| `root-cause-drilldown` | Metric-move drilldown with false-alarm checks and rate/mix decomposition. |
+| `impala_dialect` | Impala / Hive dialect and large-table query rules. |
+| `init_setup` | Setup-mode checklist for model, data source, and Kerberos files. |
+| `progressive_ontology` | Formal ontology draft specification used when writing `ontology/drafts/`. |
+
+Activate a skill in chat with `/vintage-cohort` (or `\vintage-cohort`). The Web UI can also list, edit, enable, disable, and install skills.
+
+### Web workbench
+
+`dataagent web` serves a local UI from `src/dataagent/static/index.html`:
+
+- Drag-and-drop upload of data files (`.csv`, `.tsv`, `.xlsx`, `.xls`, `.parquet`, `.json`, `.jsonl`), history SQL (`.sql`), and skill packages (`.md`, `.zip`).
+- Image input by paste (`Ctrl+V` / `Cmd+V`), drag-and-drop, or the attach button, up to 4 images per message.
+- Mid-run correction via **中途纠偏** / `POST /api/chat/steer` without aborting the current turn.
+- Background runs that survive a page refresh. The server keeps the turn in an independent task; the browser reattaches through `GET /api/chat/events/{session_id}`. **Stop** is the action that cancels the run.
+- Ontology draft review and one-click certification, plus a setup wizard for model and Impala / Kerberos configuration.
+
+DuckDB auto-registers CSV, Parquet, and SQLite files as tables. Excel workbooks, including password-protected files, are read through `run_python`.
+
+### Data sources
+
+- Local files through DuckDB.
+- Impala / Hive over JDBC, including Kerberos (`pip install -e ".[jdbc]"` plus vendor JAR, `krb5.conf`, and keytab).
+
+---
+
+## Quick Start
+
+### Option 1: Release bundles
+
+Download from **[Releases · v0.3.5](https://github.com/charle94/dataagent/releases/tag/v0.3.5)**:
+
+- **macOS (`dataagent-macos.zip`)** — unzip and launch.
+- **Windows 10 offline (`dataagent-win10-portable.zip`)** — air-gapped portable bundle with embedded Python, Impala Kerberos / JDK 8 support, and the ML / Excel stack.
+
+### Option 2: From source, using the included examples
+
+The repository ships a small credit sample in `examples/sample_data/` (`customers.csv`, `loans.csv`, `loans.parquet`, `payments.sqlite`) and matching mock history SQL / notes in `examples/history_code/`.
 
 ```bash
 git clone https://github.com/charle94/dataagent.git
@@ -34,66 +126,58 @@ cd dataagent
 
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e .
+
+# Default: copies sample data to data/sample/ and history files to history/
+dataagent init --project .
+
+export DEEPSEEK_API_KEY=your-key   # or set the key in Web UI Settings
+dataagent check-source --project .
 dataagent web --project . --open
 ```
 
----
+Verified `init` behavior:
 
-## How to Use
+- `dataagent init` defaults to `--with-sample`. It creates `data/`, `ontology/drafts/`, `ontology/certified/`, `history/`, `skills/`, `outputs/`, and `drivers/`, copies `examples/sample_data/` to `data/sample/`, copies `examples/history_code/` into `history/`, copies built-in skills, and writes `dataagent.yaml` with `sources.paths = ["data/sample"]`.
+- `dataagent init --no-with-sample` creates the same directories but leaves `data/` empty and points the source at `data/`.
+- `dataagent check-source --project .` after a sample init lists `customers`, `loans`, and `payments`.
 
-### 1. Drop In Your Data & Model Key
-- Put CSV, Parquet, or Excel files (even password-protected `.xlsx`) into `data/`.
-- *(Optional)* Drop legacy SQL or analyst scripts into `history/` so DataAgent learns your existing metric definitions and joins automatically.
-- Click **Settings** in the Web UI and enter any OpenAI- or DeepSeek-compatible `base_url` and `API Key` (saved locally in `.dataagent/secrets.json`, never committed to Git).
-- Connecting to an enterprise **Impala Kerberos** cluster? Switch the top toggle to **Setup Wizard**—it auto-scans your `drivers/` folder for JDBC JARs, `krb5.conf`, and `.keytab` files.
+If you skip `init` and run `dataagent web --project .` from the repository root, the connector still loads `examples/sample_data/` when no `dataagent.yaml` sources are configured. History search needs `history/`, which `init` populates from `examples/history_code/`.
 
-### 2. Ask Real Business Questions
-DataAgent handles SQL, Python modeling, charts, and formatted Excel exports in one conversation:
+Then ask a question such as:
 
-- *"Calculate 90+ DPD delinquency rate by vintage month using our historical SQL definition and export a formatted Excel report."*
-- *"Run a chi-square test across region × cause for Q1 incidents and plot the breakdown."*
-- *"Read password-protected `data/q4_book.xlsx`, train a logistic regression scorecard, and report AUC & KS."*
-- *"Compare Q3 vs. Q2 retention by channel—explain what drove the drop."*
+- "Using the historical overdue-rate definition, compute the current delinquency rate by customer grade."
+- `/vintage-cohort` then ask for a vintage delinquency matrix from the sample loans and payments.
 
-### 3. Certify & Compound
-Every time DataAgent verifies a new table, metric, or data pitfall, it saves a clean YAML draft in the sidebar:
-1. Click any draft chip in the left sidebar to inspect or tweak the definition inline.
-2. Click **Certify** to promote it to immutable **Certified Ontology**.
-3. Future queries automatically load your certified definitions first—cutting latency by up to **10×** with zero re-exploration.
-
-### Three Ways to Run
+### Other run modes
 
 ```bash
-# 1. Offline Web Workbench (recommended)
-dataagent web --project . --open
-
-# 2. Interactive Terminal Chat
+# Interactive terminal chat
 dataagent chat --project .
 
-# 3. Single-Shot CLI / Script Automation
-dataagent ask --project . "Summarize top 5 regions by revenue and export to Excel"
+# Single-shot question
+dataagent ask --project . "Summarize loan balance by status and export to Excel"
+
+# Model + data-source setup wizard
+dataagent setup --project .
 ```
+
+API keys are resolved from the environment (`DEEPSEEK_API_KEY`, `DATAAGENT_API_KEY`, `OPENAI_API_KEY`) or from `.dataagent/secrets.json`. See [`.env.example`](.env.example). DataAgent reads process environment variables; it does not auto-load `.env` files.
 
 ---
 
-## Why DataAgent?
+## How analysis compounds
 
-Most Text-to-SQL agents hit a wall in production: they either demand **6 months of upfront semantic modeling**, or they suffer from **perpetual amnesia**—rediscovering the same dirty data, broken joins, and business definitions on every query.
+1. Put CSV, Parquet, or SQLite files in `data/` (or `data/sample/` after a sample init). Optional history SQL and notes go in `history/`.
+2. Ask a business question. The agent searches ontology and history first, inspects schema, then runs SQL and, when needed, Python.
+3. New table or metric definitions are written to `ontology/drafts/`. Review a draft in the Web sidebar and certify it. Later turns load certified definitions first.
 
-DataAgent takes a simpler, higher-leverage approach:
-
-- **Progressive Ontology That Compounds** — Works out of the box on Day 1. Verified schemas, metrics, and pitfalls accumulate automatically as Git-friendly drafts and graduate to immutable **Certified** definitions with one click.
-- **Beyond SQL: Full Analytics & Modeling** — Pairs read-only SQL with an offline Python sandbox (`scikit-learn`, `scipy`, `pandas`, `matplotlib`) for statistical tests, ML/risk modeling, charts, and multi-sheet Excel reports—including password-protected workbooks.
-- **Grounded, Not Guessing** — Verifies real schemas before querying, mines join logic from your SQL history, flags schema drift automatically, and strictly prioritizes certified definitions.
-- **Zero-Ops & Air-Gap Ready** — Pure local files and a single-file offline Web workbench. Runs on local files (DuckDB) or enterprise Impala Kerberos clusters with zero Docker, Postgres, or cloud dependencies.
-
-![DataAgent Architecture](docs/architecture.jpg)
+On the measured `wildfire-hard-16` path, that certification step is what reduced latency from `105.7s` to `10.5s`.
 
 ---
 
 ## Proven Results
 
-### 10× Speedup Through Progressive Ontology (`wildfire-hard-16`)
+### 10× speedup through progressive ontology (`wildfire-hard-16`)
 
 | Stage | Latency | Tool Calls | SQL / Python | Result (`[6.326, 0.787]`) |
 |---|---:|---:|:---:|:---:|
@@ -103,7 +187,7 @@ DataAgent takes a simpler, higher-leverage approach:
 
 ### Full KramaBench `wildfire` Benchmark — **16 / 17 (94.1%)**
 
-Evaluated end-to-end on `deepseek-flash` across all 17 locally runnable multi-table tasks: **15 / 17 strict ground-truth matches** and **16 / 17 (94.1%) verified analytical accuracy** *(on `wildfire-hard-18`, DataAgent caught an inverted 0/1 coding error in NOAA's official variable dictionary and computed the true relationship directly from the data)*. Backed by **49 / 49 passing automated tests**.
+Evaluated end-to-end on `deepseek-flash` across all 17 locally runnable multi-table tasks: **15 / 17 strict ground-truth matches** and **16 / 17 (94.1%) verified analytical accuracy** *(on `wildfire-hard-18`, DataAgent caught an inverted 0/1 coding error in NOAA's official variable dictionary and computed the true relationship directly from the data)*. The current test suite is **65 / 65 passing**.
 
 <details>
 <summary><b>View all 17 KramaBench wildfire task results</b></summary>
@@ -135,11 +219,62 @@ Evaluated end-to-end on `deepseek-flash` across all 17 locally runnable multi-ta
 
 ---
 
-## Enterprise & Development
+## Project Structure
+
+```text
+dataagent/
+├── src/dataagent/          # runtime, kernel loop, tools, connectors, Web UI
+│   ├── kernel/             # LLM client, agent loop, session log
+│   ├── tools/              # run_sql, run_python, rg, read_file, write_file
+│   ├── data/               # DuckDB, Impala JDBC, SQL guard, join graph, Excel I/O
+│   ├── ontology/           # draft/certified store and index
+│   └── static/index.html   # offline Web workbench
+├── skills/                 # built-in SKILL.md packages and manuals
+├── examples/
+│   ├── sample_data/        # customers, loans, payments
+│   └── history_code/       # mock historical SQL / notes for the sample
+├── tests/                  # pytest suite
+├── scripts/                # Windows 10 portable / offline bundle builders
+├── docs/                   # architecture and value-proposition figures
+├── pyproject.toml
+├── CHANGELOG.md
+└── .env.example
+```
+
+A project created by `dataagent init` adds `data/`, `history/`, `ontology/`, `skills/`, `outputs/`, `drivers/`, and `dataagent.yaml`.
+
+---
+
+## Design Tradeoffs and Roadmap
+
+**Tradeoffs encoded in the current design**
+
+- Five general tools instead of a large tool catalog. Domain procedure lives in `skills/` and ontology files, not in extra tool APIs.
+- Progressive ontology instead of a required upfront semantic model. Day-1 questions still run; certified YAML is the long-term memory.
+- Local files and a single-process Web server instead of a warehouse-side service. Air-gapped installs stay simple; concurrency is session-scoped inside one process.
+- Read-only SQL plus a sandboxed Python runtime. The agent can model and export, but it cannot open network sockets or run shell commands from `run_python`.
+- History code is reference material for metric definitions. It is not executed as the answer query.
+
+**Roadmap grounded in current limits**
+
+- Close the remaining KramaBench `wildfire-hard-17` miss, where the agent used a different station table than the benchmark target.
+- Keep version metadata, README badges, and release tags aligned on each release.
+- Expand automated CI coverage beyond the current pytest matrix if packaging or JDBC smoke tests are added later.
+
+---
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+python -m pytest -q
+```
 
 - **Impala Kerberos**: `pip install -e ".[jdbc]"` (or use the Windows 10 portable bundle).
-- **Build Windows 10 Offline Bundle**: `python3 scripts/build_win10_portable.py`
-- **Run Test Suite**: `pip install -e ".[dev]" && PYTHONPATH=src pytest -v`
+- **Build Windows 10 offline bundle**: `python3 scripts/build_win10_portable.py`
+- **Changelog**: [CHANGELOG.md](CHANGELOG.md)
+
+CI runs `pytest` on Python 3.10, 3.11, and 3.12 for pushes and pull requests.
 
 ## License
 
