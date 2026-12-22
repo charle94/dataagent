@@ -1,3 +1,3 @@
-"""Minimalist 4-tool Data Agent (v2)."""
+"""5-tool Data Agent: run_sql, run_python, rg, read_file, write_file."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.5"

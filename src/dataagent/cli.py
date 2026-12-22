@@ -1,4 +1,4 @@
-"""Streaming multi-turn CLI for minimalist 4-tool Data Agent."""
+"""Streaming multi-turn CLI for the 5-tool Data Agent."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def _bootstrap_model_config(root: Path, cfg: ProjectConfig, config_path: str | N
 @click.group()
 @click.version_option(__version__, prog_name="dataagent")
 def main() -> None:
-    """dataagent: 极简 4 工具 + pi-agent-core 风格数据智能体。"""
+    """dataagent: 5-tool data agent (run_sql, run_python, rg, read_file, write_file)."""
 
 
 @main.command("init")
