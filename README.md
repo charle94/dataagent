@@ -8,7 +8,9 @@
 [![Tests](https://img.shields.io/badge/Tests-65%20Passed-brightgreen)](#development)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-DataAgent is a local data-analysis agent for warehouse and file-based datasets. It answers business questions with five tools — `run_sql`, `run_python`, `rg`, `read_file`, and `write_file` — then stores verified table, metric, and join definitions as draft ontology that a human can certify.
+**Build your semantic layer as a byproduct of answering real questions — not as a 3-month upfront modeling project.**
+
+DataAgent is a local data-analysis agent for warehouse and file-based datasets. Day 1 it queries raw tables and legacy SQL with five tools — `run_sql`, `run_python`, `rg`, `read_file`, and `write_file`. Verified table grain, join keys, filters, and metric formulas land as draft YAML that a human can certify.
 
 - **`94.1%` accuracy** on KramaBench `wildfire`: **16 / 17** multi-table tasks, including a NOAA data-dictionary coding error the agent caught from the raw data.
 - **`10×` faster repeat analysis** on `wildfire-hard-16`: **105.7s → 10.5s** after the verified result was promoted to certified ontology (`1` SQL + `1` Python call).
@@ -32,6 +34,39 @@ DataAgent is a local data-analysis agent for warehouse and file-based datasets. 
 </details>
 
 ![DataAgent Progressive Ontology Value Proposition](docs/value-proposition.jpg)
+
+---
+
+## Progressive Ontology Discovery
+
+Plain Text-to-SQL starts fast and then re-guesses schema and joins on every question. An upfront semantic layer (dbt MetricFlow, LookML, Palantir-style ontology) is consistent after months of manual modeling, and it goes stale when business logic changes. DataAgent takes a third path: answer question #1 on the raw tables, then grow the semantic layer from those runs.
+
+| Approach | First question | Repeat questions | Failure mode |
+|---|---|---|---|
+| Plain Text-to-SQL | Fast. The model writes SQL against the live schema. | Re-guesses tables, joins, and filters every time. | Metric drift; slow repeated exploration. |
+| Upfront semantic layer / ontology (dbt MetricFlow, LookML, Palantir-style) | Blocked until months of manual modeling land. | Consistent once the model exists. | Question #1 waits on the modeling project; definitions go stale when logic changes. |
+| **DataAgent Progressive Ontology Discovery** | Day-1 usable on raw tables + legacy SQL. Draft YAML is captured from real runs. | Human certifies `draft → certified`. Later queries load certified definitions first. | Uncertified drafts stay drafts. On `wildfire-hard-16`, certification cut latency from `105.7s` to `10.5s` (`10×`). |
+
+### How a definition is captured
+
+1. **Cold-start discovery.** The agent `rg`s `ontology/` and `history/`, inspects schema with `DESCRIBE` or an existing ontology file, then runs read-only SQL and, when needed, Python. History SQL is reference material for joins and filters; it is not executed as the answer query.
+2. **Draft YAML.** After a verified run, `write_file` stores a compact file under `ontology/drafts/`: table `grain` and `primary_key`, join keys in `relationships`, metric `population` / `filters`, `formula_hint`, and typed `invariants` for caveats. Drafts that fail `skills/progressive_ontology.md` are rejected.
+3. **Human certification.** One click in the Web workbench promotes `draft → certified` into `ontology/certified/`. Later turns load certified definitions first. Runtime write protection blocks `write_file` from writing `ontology/certified/` and from overwriting any YAML whose `status` is `reviewed` or `certified`. The agent can read and reuse those files; it cannot silently rewrite a certified business definition.
+
+A draft captured from the sample credit tables after an overdue-rate run:
+
+```yaml
+metric: overdue_rate
+status: draft
+entity: 贷款
+tables: [loans, customers]
+grain: loan
+aggregability: non_additive
+population: all loans in the selected group; numerator is 贷款状态 = '逾期'
+formula_hint: COUNT(*) FILTER (WHERE 贷款状态 = '逾期') * 1.0 / NULLIF(COUNT(*), 0)
+invariants:
+  - {type: domain, rule: join customers only after aggregating loans by 客户编号}
+```
 
 ---
 
@@ -179,16 +214,6 @@ dataagent setup --project .
 ```
 
 API keys are resolved from the environment (`DEEPSEEK_API_KEY`, `DATAAGENT_API_KEY`, `OPENAI_API_KEY`) or from `.dataagent/secrets.json`. See [`.env.example`](.env.example). DataAgent reads process environment variables; it does not auto-load `.env` files.
-
----
-
-## How analysis compounds
-
-1. Put CSV, Parquet, or SQLite files in `data/` (or `data/sample/` after a sample init). Optional history SQL and notes go in `history/`.
-2. Ask a business question. The agent searches ontology and history first, inspects schema, then runs SQL and, when needed, Python.
-3. New table or metric definitions are written to `ontology/drafts/`. Review a draft in the Web sidebar and certify it. Later turns load certified definitions first.
-
-On the measured `wildfire-hard-16` path, that certification step is what reduced latency from `105.7s` to `10.5s`.
 
 ---
 

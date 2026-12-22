@@ -8,7 +8,9 @@
 [![Tests](https://img.shields.io/badge/Tests-65%20Passed-brightgreen)](#开发)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-DataAgent 是面向数仓与本地文件数据集的本地数据分析智能体。它用五个工具回答业务问题——`run_sql`、`run_python`、`rg`、`read_file`、`write_file`——并把经过验证的表、指标和关联定义沉淀为本体草稿，供人工认证。
+**不用先花几个月建语义层——第一天就能直连原始表和历史 SQL，把每次分析沉淀成可复用的业务本体。**
+
+DataAgent 是面向数仓与本地文件数据集的本地数据分析智能体。它用五个工具回答业务问题——`run_sql`、`run_python`、`rg`、`read_file`、`write_file`——并把经过验证的表粒度、关联键、过滤条件和指标公式写成草稿 YAML，供人工认证。
 
 - **`94.1%` 正确率**：KramaBench `wildfire` **16 / 17** 道跨表题，其中包含 Agent 依据原始数据发现的 NOAA 数据字典编码错误。
 - **`10×` 重复分析提速**：`wildfire-hard-16` 在认证本体后由 **105.7s 降至 10.5s**（`1` 次 SQL + `1` 次 Python）。
@@ -32,6 +34,39 @@ DataAgent 是面向数仓与本地文件数据集的本地数据分析智能体�
 </details>
 
 ![DataAgent Progressive Ontology Value Proposition](docs/value-proposition.jpg)
+
+---
+
+## 渐进式本体发现
+
+纯 Text-to-SQL 上手快，但每次都要重猜表结构与关联，口径容易漂，重复探查也慢。先建语义层 / 本体（dbt MetricFlow、LookML、Palantir 一类）建成之后口径稳定，但第 1 个问题往往要等几个月人工建模，业务逻辑一变定义就过期。DataAgent 走第三条路：第 1 天直接打原始表和历史 SQL，语义层从这些真实分析里长出来。
+
+| 路径 | 第 1 个问题 | 重复提问 | 会出什么问题 |
+|---|---|---|---|
+| 纯 Text-to-SQL | 快。模型对着当前表结构写 SQL。 | 每次重猜表、关联和过滤条件。 | 口径漂移；重复探查慢。 |
+| 先建语义层 / 本体（dbt MetricFlow、LookML、Palantir 一类） | 要等几个月人工建模才能提问。 | 模型建成后口径一致。 | 第 1 问卡在建模项目上；业务逻辑一变定义就过期。 |
+| **DataAgent 渐进式本体发现** | 第 1 天就能用原始表 + 历史 SQL。真实跑数后自动起草 YAML。 | 人工把 `draft → certified`。后续提问优先读取已认证定义。 | 未认证草稿仍是草稿。`wildfire-hard-16` 认证后耗时从 `105.7s` 降到 `10.5s`（`10×`）。 |
+
+### 一条口径怎么沉淀下来
+
+1. **冷启动发现。** 智能体先用 `rg` 检索 `ontology/` 和 `history/`，再用 `DESCRIBE` 或已有本体文件核对表结构，然后执行只读 SQL，必要时再跑 Python。历史 SQL 只用来理解关联和过滤，不会当作最终查询直接执行。
+2. **写入草稿 YAML。** 一次核验通过的分析结束后，`write_file` 把精简文件写到 `ontology/drafts/`：表的 `grain` 与 `primary_key`、`relationships` 里的关联键、指标的 `population` / `filters`、`formula_hint`，以及记录注意事项的分类 `invariants`。不符合 `skills/progressive_ontology.md` 的草稿会被拦截。
+3. **人工认证。** 在 Web 工作台一键把 `draft → certified`，文件迁入 `ontology/certified/`。后续轮次优先加载已认证定义。运行时写保护禁止 `write_file` 写入 `ontology/certified/`，也禁止覆盖 `status` 为 `reviewed` 或 `certified` 的 YAML。智能体可以读取并复用这些文件，但不能悄悄改写已认证的业务口径。
+
+示例信贷表上，一次逾期率分析后落下的草稿：
+
+```yaml
+metric: overdue_rate
+status: draft
+entity: 贷款
+tables: [loans, customers]
+grain: loan
+aggregability: non_additive
+population: 所选分组下的全部贷款；分子为 贷款状态 = '逾期'
+formula_hint: COUNT(*) FILTER (WHERE 贷款状态 = '逾期') * 1.0 / NULLIF(COUNT(*), 0)
+invariants:
+  - {type: domain, rule: 先按 客户编号 聚合 loans，再关联 customers}
+```
 
 ---
 
@@ -179,16 +214,6 @@ dataagent setup --project .
 ```
 
 API Key 从环境变量（`DEEPSEEK_API_KEY`、`DATAAGENT_API_KEY`、`OPENAI_API_KEY`）或 `.dataagent/secrets.json` 读取。参见 [`.env.example`](.env.example)。DataAgent 读取进程环境变量，不会自动加载 `.env` 文件。
-
----
-
-## 分析如何沉淀
-
-1. 把 CSV、Parquet 或 SQLite 放到 `data/`（示例初始化后为 `data/sample/`）。可选的历史 SQL 与备注放到 `history/`。
-2. 提出业务问题。智能体先检索本体与历史，再核对表结构，然后执行 SQL，必要时再跑 Python。
-3. 新的表或指标定义写入 `ontology/drafts/`。在 Web 侧边栏审阅草稿并认证。后续轮次优先加载已认证定义。
-
-在已测的 `wildfire-hard-16` 路径上，认证步骤把耗时从 `105.7s` 降到 `10.5s`。
 
 ---
 
