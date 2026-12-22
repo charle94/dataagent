@@ -14,6 +14,23 @@ DataAgent is a local data-analysis agent for warehouse and file-based datasets. 
 - **`10×` faster repeat analysis** on `wildfire-hard-16`: **105.7s → 10.5s** after the verified result was promoted to certified ontology (`1` SQL + `1` Python call).
 - **`60-second` offline setup** on macOS, Linux, or air-gapped Windows 10. No Postgres, vector database, or cloud control plane.
 
+![DataAgent Web workbench demo: natural-language credit-risk query, SQL and Python execution, 3-panel comparison chart, ontology draft, and one-click certification](docs/assets/web-demo.gif)
+
+*Web workbench demo: a natural-language credit-risk question runs SQL and Python, returns a 3-panel comparison chart, drafts ontology, and certifies it in one click.*
+
+<details>
+<summary><b>More screenshots</b></summary>
+
+![Analysis result table and 3-panel comparison bar chart for customer-grade loan count, loan amount, and overdue rate](docs/assets/result-chart.png)
+
+*Result table and 3-panel comparison of loan count, loan amount, and overdue rate by customer grade.*
+
+![Progressive ontology dialog showing the certified overdue-rate metric YAML after one-click certification](docs/assets/ontology-certified.png)
+
+*Progressive ontology dialog after one-click certification of the overdue-rate metric.*
+
+</details>
+
 ![DataAgent Progressive Ontology Value Proposition](docs/value-proposition.jpg)
 
 ---
@@ -235,7 +252,8 @@ dataagent/
 │   └── history_code/       # mock historical SQL / notes for the sample
 ├── tests/                  # pytest suite
 ├── scripts/                # Windows 10 portable / offline bundle builders
-├── docs/                   # architecture and value-proposition figures
+├── docs/                   # architecture figures, Web workbench demo, and screenshots
+│   └── assets/             # Web workbench demo GIF and screenshots
 ├── pyproject.toml
 ├── CHANGELOG.md
 └── .env.example

@@ -14,6 +14,23 @@ DataAgent 是面向数仓与本地文件数据集的本地数据分析智能体�
 - **`10×` 重复分析提速**：`wildfire-hard-16` 在认证本体后由 **105.7s 降至 10.5s**（`1` 次 SQL + `1` 次 Python）。
 - **`60 秒` 离线落地**：支持 macOS、Linux 与断网 Windows 10，无需 Postgres、向量库或云端控制面。
 
+![DataAgent Web 工作台演示：自然语言信贷风险查询、SQL 与 Python 执行、三栏对比图、本体草稿与一键认证](docs/assets/web-demo.gif)
+
+*Web 工作台演示：用自然语言提出信贷风险问题，执行 SQL 与 Python，生成三栏对比图，沉淀本体草稿并一键认证。*
+
+<details>
+<summary><b>更多界面截图</b></summary>
+
+![按客户等级展示贷款笔数、贷款金额与逾期率的分析结果表和三栏对比柱状图](docs/assets/result-chart.png)
+
+*分析结果表，以及按客户等级对比贷款笔数、贷款金额与逾期率的三栏柱状图。*
+
+![一键认证后展示已认证逾期率指标 YAML 的渐进式本体对话框](docs/assets/ontology-certified.png)
+
+*一键认证逾期率指标后的渐进式本体对话框。*
+
+</details>
+
 ![DataAgent Progressive Ontology Value Proposition](docs/value-proposition.jpg)
 
 ---
@@ -235,7 +252,8 @@ dataagent/
 │   └── history_code/       # 对应示例的模拟历史 SQL / 备注
 ├── tests/                  # pytest 测试
 ├── scripts/                # Windows 10 便携 / 离线包构建脚本
-├── docs/                   # 架构图与价值说明图
+├── docs/                   # 架构图、Web 工作台演示与界面截图
+│   └── assets/             # Web 工作台演示 GIF 与截图
 ├── pyproject.toml
 ├── CHANGELOG.md
 └── .env.example
