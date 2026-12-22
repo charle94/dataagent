@@ -194,6 +194,12 @@ On the measured `wildfire-hard-16` path, that certification step is what reduced
 
 ## Proven Results
 
+Full methodology, badcase analysis, and the engineering roadmap are in **[docs/evaluation.md](docs/evaluation.md)**.
+
+### Evaluation methodology
+
+Scores are **end-to-end answer accuracy**. The same question can be solved by SQL-only or SQL + Python plans, and warehouse analysis includes schema discovery, history search, execution, and metric-definition alignment. The published run used `deepseek-flash` (`reasoning_effort: max`) with `enforce_schema_grounding=True` on all 17 locally runnable KramaBench `wildfire` tasks. Single-attempt verified accuracy is **Pass@1 = 16 / 17 (94.1%)**. Strict label match is **15 / 17**. Guardrails (read-only SQL AST, join fan-out checks, Python sandbox, certified-ontology write protection) are covered by the **65 / 65** pytest suite; the 17-task write-up does not publish a separate safety score.
+
 ### 10× speedup through progressive ontology (`wildfire-hard-16`)
 
 | Stage | Latency | Tool Calls | SQL / Python | Result (`[6.326, 0.787]`) |
@@ -205,6 +211,19 @@ On the measured `wildfire-hard-16` path, that certification step is what reduced
 ### Full KramaBench `wildfire` Benchmark — **16 / 17 (94.1%)**
 
 Evaluated end-to-end on `deepseek-flash` across all 17 locally runnable multi-table tasks: **15 / 17 strict ground-truth matches** and **16 / 17 (94.1%) verified analytical accuracy** *(on `wildfire-hard-18`, DataAgent caught an inverted 0/1 coding error in NOAA's official variable dictionary and computed the true relationship directly from the data)*. The current test suite is **65 / 65 passing**.
+
+### Badcase takeaways
+
+- **Miss (`wildfire-hard-17`)**: mean NOAA station elevation. Output `3,330.9` vs ground truth `4,830.9`. The agent used a deduplicated RAWS observation table (`2,900` stations) instead of the benchmark target table — a population / table-selection error, not a SQL crash.
+- **Label conflict (`wildfire-hard-18`)**: NOAA's dictionary inverted `dom_strat_ind_75` `0`/`1` coding. The agent followed the raw string column and is counted as verified, not as a strict label match. This was also the slowest published task (`135.9s`).
+- **Cold-start cost**: on `wildfire-hard-16`, discovery (`DESCRIBE`, trial SQL, one schema-gate block) kept the Python cold start at `43.7s` / 16 calls. Certified ontology cut that path to `10.5s` / 4 calls.
+- **Near-matches still scored Pass**: `wildfire-easy-9` (`-0.0059` vs `-0.0053`) and `wildfire-hard-14` (`0.65` vs `0.64`). No numeric tolerance is published for those rows.
+
+### Improvement roadmap
+
+- **P0**: offline 17-task eval harness, structured trajectory logs (tool calls, latency split, tokens, ontology hit rate), and a regression gate on top of pytest.
+- **P1**: ontology retrieval ranking, certified disambiguation / negative examples for competing tables, dialect-aware SQL self-repair.
+- **P2**: tiered model routing, proactive schema-drift checks, second-plan verification for high-stakes queries.
 
 <details>
 <summary><b>View all 17 KramaBench wildfire task results</b></summary>
@@ -252,7 +271,9 @@ dataagent/
 │   └── history_code/       # mock historical SQL / notes for the sample
 ├── tests/                  # pytest suite
 ├── scripts/                # Windows 10 portable / offline bundle builders
-├── docs/                   # architecture figures, Web workbench demo, and screenshots
+├── docs/                   # architecture figures, evaluation notes, Web demo, screenshots
+│   ├── evaluation.md       # methodology, 17-task analysis, badcases, roadmap
+│   ├── evaluation.zh-CN.md
 │   └── assets/             # Web workbench demo GIF and screenshots
 ├── pyproject.toml
 ├── CHANGELOG.md
@@ -275,9 +296,7 @@ A project created by `dataagent init` adds `data/`, `history/`, `ontology/`, `sk
 
 **Roadmap grounded in current limits**
 
-- Close the remaining KramaBench `wildfire-hard-17` miss, where the agent used a different station table than the benchmark target.
-- Keep version metadata, README badges, and release tags aligned on each release.
-- Expand automated CI coverage beyond the current pytest matrix if packaging or JDBC smoke tests are added later.
+The evaluation roadmap in [docs/evaluation.md](docs/evaluation.md) is the working plan: P0 measurement and regression gates, P1 grounding for the `wildfire-hard-17` table-selection miss, P2 latency and high-stakes verification. Keep version metadata, README badges, and release tags aligned on each release. Expand CI beyond pytest if packaging or JDBC smoke tests are added later.
 
 ---
 
