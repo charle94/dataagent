@@ -14,16 +14,16 @@ DataAgent is a local data-analysis agent for warehouse and file-based datasets. 
 - **`10×` faster repeat analysis** on `wildfire-hard-16`: **105.7s → 10.5s** after the verified result was promoted to certified ontology (`1` SQL + `1` Python call).
 - **`60-second` offline setup** on macOS, Linux, or air-gapped Windows 10. No Postgres, vector database, or cloud control plane.
 
-![DataAgent Web workbench demo: natural-language credit-risk query, SQL and Python execution, 3-panel comparison chart, ontology draft, and one-click certification](docs/assets/web-demo.gif)
+![DataAgent Web workbench demo: English delinquency-rate query, SQL and Python execution, two-panel chart with English labels, ontology draft, and certified metric](docs/assets/web-demo-en.gif)
 
-*Web workbench demo: a natural-language credit-risk question runs SQL and Python, returns a 3-panel comparison chart, drafts ontology, and certifies it in one click.*
+*Web workbench demo: an English delinquency-rate question runs SQL and Python, returns result tables and a two-panel chart with English labels, drafts ontology, and shows the certified overdue-rate metric.*
 
 <details>
 <summary><b>More screenshots</b></summary>
 
-![Analysis result table and 3-panel comparison bar chart for customer-grade loan count, loan amount, and overdue rate](docs/assets/result-chart.png)
+![Result tables and two-panel delinquency-rate chart by customer risk tier and loan product](docs/assets/result-chart-en.png)
 
-*Result table and 3-panel comparison of loan count, loan amount, and overdue rate by customer grade.*
+*Result tables and two-panel comparison of delinquency rate by loan product and customer risk tier.*
 
 ![Progressive ontology dialog showing the certified overdue-rate metric YAML after one-click certification](docs/assets/ontology-certified.png)
 
