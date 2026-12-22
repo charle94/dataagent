@@ -192,15 +192,11 @@ API Key 从环境变量（`DEEPSEEK_API_KEY`、`DATAAGENT_API_KEY`、`OPENAI_API
 
 ---
 
-## 实测战绩
+## 实测
 
-完整评测方法、错例分析和工程路线见 **[docs/evaluation.zh-CN.md](docs/evaluation.zh-CN.md)**。
+我按最终分析结论计分。同一道题可以用纯 SQL、SQL 加 Python，或另一条关联路径做出来；要看的是数字，以及得出这个数字的逻辑。已公布实测使用 `deepseek-flash`（`reasoning_effort: max`），并打开 `enforce_schema_grounding=True`，覆盖全部 17 道本地可跑的 KramaBench `wildfire` 题：**15 / 17** 严格命中标签，**16 / 17（94.1%）** 按原始表核实正确。计分说明、两道别扭的题，以及接下来准备改的代码，见 [docs/evaluation.zh-CN.md](docs/evaluation.zh-CN.md)。pytest 为 **65 / 65**。
 
-### 评测方法
-
-计分看**端到端答案正确率**。同一问题可以用纯 SQL 或 SQL + Python 完成；数仓分析还包括探表、检索历史口径、执行查询和对齐指标定义。已公布实测使用 `deepseek-flash`（`reasoning_effort: max`），并打开 `enforce_schema_grounding=True`，覆盖全部 17 道本地可跑的 KramaBench `wildfire` 题。单次作答的真实数据正确率为 **Pass@1 = 16 / 17（94.1%）**，严格命中标签为 **15 / 17**。只读 SQL AST、JOIN 扇出检查、Python 沙箱和认证本体写保护由 **65 / 65** 项 pytest 覆盖；17 题说明没有单独公布安全分数。
-
-### 渐进本体飞轮提速 **10×**（`wildfire-hard-16`）
+`wildfire-hard-16` 的纯 SQL 基线用了 `105.7s` 和 20 次 SQL，主要耗在反复扫表结构和试探关联。口径认证之后，同样的 `[6.326, 0.787]` 用 `10.5s`、`1` 次 SQL + `1` 次 Python 返回。
 
 | 阶段 | 总耗时 | 工具调用 | SQL / Python | 结论（`[6.326, 0.787]`） |
 |---|---:|---:|:---:|:---:|
@@ -208,22 +204,7 @@ API Key 从环境变量（`DEEPSEEK_API_KEY`、`DATAAGENT_API_KEY`、`OPENAI_API
 | 冷启动（+ Python 沙箱） | `43.7s` | 16 | 10 SQL / 5 Python | 精确命中 |
 | **热启动（+ 已认证本体）** | **`10.5s`** | **4** | **1 SQL / 1 Python** | **精确命中** |
 
-### KramaBench `wildfire` 全量 17 题实测 — **16 / 17（94.1%）**
-
-在 `deepseek-flash` 上端到端实测全部 17 道本地可跑跨表题：**15 / 17 严格命中基准答案**，**16 / 17（94.1%）真实数据正确**（其中 `wildfire-hard-18` 实测抓出 NOAA 官方变量字典将 `0/1` 编码写反，Agent 依据原始数据给出了正确结论）。当前自动化测试为 **65 / 65 全部通过**。
-
-### 错例要点
-
-- **未命中（`wildfire-hard-17`）**：NOAA 监测站点平均海拔。输出 `3,330.9`，基准 `4,830.9`。Agent 使用了去重后的 RAWS 观测站表（`2,900` 站），与基准目标表不同——这是母体 / 选表错误，不是 SQL 执行失败。
-- **标签冲突（`wildfire-hard-18`）**：NOAA 字典将 `dom_strat_ind_75` 的 `0`/`1` 编码写反。Agent 依据原始字符串列给出真实关系，计入真实正确，不计入严格命中。该题也是已公布最慢任务（`135.9s`）。
-- **冷启动成本**：`wildfire-hard-16` 上，探表（`DESCRIBE`、试探 SQL、1 次结构门禁）使 Python 冷启动停在 `43.7s` / 16 次调用。认证本体后该路径降到 `10.5s` / 4 次调用。
-- **仍记为通过的近似命中**：`wildfire-easy-9`（`-0.0059` 对 `-0.0053`）和 `wildfire-hard-14`（`0.65` 对 `0.64`）。这两行没有公布数值容差。
-
-### 改进路线
-
-- **P0**：17 题离线评测脚本、结构化轨迹日志（工具调用、耗时拆分、token、本体命中率），以及叠加在 pytest 之上的回归门禁。
-- **P1**：本体检索排序、为竞争表写入认证消歧 / 反例、方言感知的 SQL 自修复。
-- **P2**：分层模型路由、主动表结构漂移检查、高风险查询的第二计划核验。
+剩下的未命中是 `wildfire-hard-17`：NOAA 监测站点平均海拔，输出 `3,330.9`，基准 `4,830.9`。Agent 用了去重后的 RAWS 观测站表（`2,900` 站）。`wildfire-hard-18` 计入真实正确，并落在 15 / 17 严格命中之外：NOAA 字典将 `dom_strat_ind_75` 的 `0`/`1` 编码写反，Agent 依据原始字符串列给出真实关系。该题也是已公布最慢任务（`135.9s`）。
 
 <details>
 <summary><b>展开查看全部 17 道 KramaBench wildfire 实测明细</b></summary>
@@ -272,7 +253,7 @@ dataagent/
 ├── tests/                  # pytest 测试
 ├── scripts/                # Windows 10 便携 / 离线包构建脚本
 ├── docs/                   # 架构图、评测说明、Web 演示与界面截图
-│   ├── evaluation.md       # 方法、17 题分析、错例与路线
+│   ├── evaluation.md       # 计分说明、17 题结果、接下来要改的代码
 │   ├── evaluation.zh-CN.md
 │   └── assets/             # Web 工作台演示 GIF 与截图
 ├── pyproject.toml
@@ -296,7 +277,7 @@ dataagent/
 
 **基于当前限制的后续计划**
 
-工作计划以 [docs/evaluation.zh-CN.md](docs/evaluation.zh-CN.md) 中的评测路线为准：P0 测量与回归门禁，P1 处理 `wildfire-hard-17` 的选表未命中，P2 耗时与高风险核验。每次发版时同步版本元数据、README 徽章与 release tag。若后续加入打包或 JDBC 冒烟测试，再扩展当前 pytest CI 矩阵。
+接下来要改的事项写在 [docs/evaluation.zh-CN.md](docs/evaluation.zh-CN.md)：恢复 17 题评测脚本，把 `wildfire-hard-17` 的站点母体写进认证本体，并在 `wildfire-hard-18` 这类情况后用原始值计数核对字典表。每次发版时同步版本元数据、README 徽章与 release tag。若后续加入打包或 JDBC 冒烟测试，再扩展当前 pytest CI 矩阵。
 
 ---
 

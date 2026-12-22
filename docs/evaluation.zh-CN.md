@@ -1,114 +1,27 @@
-# 评测方法、错例分析与改进路线
+# KramaBench wildfire 评测笔记
 
-本文记录 DataAgent 在 KramaBench `wildfire` 上的评测方法、已公布的 17 题实测结果、错例与近似命中应如何解读，以及由这些结果和当前代码导出的工程改进项。
-
-下文中的题目名、答案、耗时、工具调用次数和失败说明，均来自仓库 README、git 历史中的早期 README（`30bb345`、`6f27cdd`、`ffd0591`）以及当前运行时。本文不声称进行了新的基准实测。
+KramaBench `wildfire` 17 题实测笔记：计分、两道别扭的题、`wildfire-hard-16` 从 `105.7s` 到 `10.5s`，以及接下来准备改什么。题目、答案、耗时、工具调用和失败说明来自 README、早期 README（`30bb345`、`6f27cdd`、`ffd0591`）与运行时。未重新跑题。
 
 英文版：[evaluation.md](evaluation.md)。
 
----
+## 我怎么计分
 
-## 1. 评测方法与设计
+我按最终分析结论计分。数仓问题很少是一条 `SELECT`：先 `rg` 检索 `ontology/` 和 `history/`，再 `DESCRIBE` 或读已认证本体，然后跑只读 SQL，必要时进 Python 沙箱做卡方。同一道题可以用纯 SQL、SQL 加 Python，或另一条关联路径。历史 SQL 只用来理解关联和过滤。分析师采用的是那个数字、标签或判断。
 
-### 1.1 为什么用端到端结果正确率，而不是 SQL 精确匹配
+`wildfire-hard-16` 就是例子。纯 SQL 用了 20 次 SQL、`105.7s`；认证热启动用了 `1` 次 SQL + `1` 次 Python。两条都返回 `[6.326, 0.787]`。拿生成 SQL 对参考语句，会把这两条正确路径判成不同答案。
 
-KramaBench `wildfire` 考察的是跨表分析题。已公布的 DataAgent 结果按**最终分析结论**计分，而不是比较生成 SQL 是否与某条参考语句逐字相同。
-
-这与产品路径一致：
-
-- 同一业务问题可以有多条合法计划。`wildfire-hard-16`（1–3 月地区 × 起火原因卡方检验）先以纯 SQL 完成（`20` 次 SQL，`105.7s`），之后又在认证本体热启动下用 SQL + Python 完成（`1` 次 SQL + `1` 次 Python）。两条已公布路径都返回 `[6.326, 0.787]`。
-- 真实数仓分析不是单条 `SELECT`。运行时先用 `rg` 检索 `ontology/` 与 `history/`，再核对表结构（`DESCRIBE` 或已认证本体文件），然后执行只读 SQL，必要时在 Python 沙箱中做统计检验。
-- 口径对齐与语法同样重要。历史 SQL 只用于理解关联与过滤条件，不会当作最终查询直接执行。认证本体才是长期口径库。
-
-若采用 SQL 精确匹配，正确的 Python 卡方、依据原始列纠正错误字典后的正确答案，以及任何等价改写都会被误伤。端到端结果正确率衡量的是分析师真正会采用的数字、标签或判断。
-
-已公布结果区分两个分数：
-
-| 分数 | 已公布实测采用的定义 | 结果 |
+| 分数 | 规则 | 结果 |
 |---|---|---|
-| 严格命中基准答案 | Agent 输出与基准标签一致 | **15 / 17**（Easy `5 / 5`，Hard `10 / 12`） |
-| 真实数据正确率 | 按原始数据判断结论正确，含 `wildfire-hard-18` 的字典编码反转 | **16 / 17（94.1%）** |
+| 严格命中标签 | 输出与印刷基准标签一致 | **15 / 17**（Easy `5 / 5`，Hard `10 / 12`） |
+| 真实数据正确 | 按原始表判断结论正确，含 `wildfire-hard-18` 的字典编码反转 | **16 / 17（94.1%）** |
 
-17 道题各有一次已公布输出和一次已公布耗时。本文将这一单次作答成绩记为真实数据正确率上的 **Pass@1 = 16 / 17（94.1%）**。仓库未记录重复试验、Pass@k 扫描或置信区间。
+17 道题各有一次已公布输出和耗时，属于单次作答。没有重复试验、Pass@k、置信区间。
 
-### 1.2 多维指标框架
+设置：`deepseek-flash`，`reasoning_effort: max`，`enforce_schema_grounding=True`（`ffd0591` README）。护栏由 `python -m pytest -q` 检查（65 项）；CI 在 Python 3.10、3.11、3.12 上运行。
 
-只看正确率不足以描述该智能体。已公布证据支持三个维度。
+当前树里没有 KramaBench 原始文件、提示词、逐题轨迹、硬件、种子、temperature、重试次数、token 费用，也没有 `scripts/` 评测脚本。更早脚本和 `eval-artifacts/` 已在 `30bb345` 删除。脚本恢复前，README 17 题表是题目级数字依据。复跑需要原始 `wildfire` 表、相同模型设置，以及冻结本体（冷启动为空；`wildfire-hard-16` 热启动用已认证定义）。
 
-#### 正确率
-
-- 题集：KramaBench `wildfire`，**17 道本地可跑的跨表 / 纯表题**。
-- 模型：`deepseek-flash`，`reasoning_effort: max`。
-- 接地开关：`enforce_schema_grounding=True`（见 `ffd0591` 的 README）。
-- 头条结果：**16 / 17（94.1%）** 真实数据正确；**15 / 17** 严格命中标签。
-- 未命中：`wildfire-hard-17`（站点表选择）。见 §3.1。
-- 标签例外：`wildfire-hard-18`（NOAA 字典 `0`/`1` 编码写反）。计入 16 / 17 真实正确，不计入 15 / 17 严格命中。
-
-有两道已公布为通过的题目，输出与印刷基准接近但不完全相同：
-
-| 题目 | 基准答案 | DataAgent 输出 | 已公布结果 |
-|---|---|---|---|
-| `wildfire-easy-9` | `-0.0059` | `-0.0053` | 通过 |
-| `wildfire-hard-14` | `0.65` | `0.64` | 通过 |
-
-仓库没有公布这两行的数值容差规则。它们在 17 题表中记为通过，并按已公布口径同时计入 15 / 17 严格命中和 16 / 17 真实正确。
-
-#### 可重复性与耗时
-
-唯一已公布的多阶段耗时对比是 `wildfire-hard-16`：
-
-| 阶段 | 耗时 | 工具调用 | SQL / Python | 门禁拦截 | 结论 |
-|---|---:|---:|:---:|---:|:---:|
-| 基线（纯 SQL、无本体） | `105.7s` | — | 20 SQL / 0 Python | — | `[6.326, 0.787]` |
-| 冷启动（+ Python 沙箱） | `43.7s` | 16 | 10 SQL / 5 Python | 1 | `[6.326, 0.787]` |
-| 热启动（+ 已认证本体） | `10.5s` | 4 | 1 SQL / 1 Python | 0 | `[6.326, 0.787]` |
-
-`105.7s → 10.5s` 是该题在口径认证后约 **10×** 的下降。更早的 `30bb345` README 记录过一次中间态 Python 沙箱测量：`105.7s → 59.3s`，SQL 次数 `20 → 11`，精确结果 `[6.3260, 0.7872]`。后续 README 公布上表三阶段对比；本文以该表为当前对照，`59.3s` 仅作为历史中间值保留。
-
-17 题表还记录了逐题耗时。最快：`wildfire-hard-10`，`4.3s`。最慢：`wildfire-hard-18`，`135.9s`。`wildfire-hard-16` 记为热启动 `10.5s` / 冷启动 `43.7s`。这些是已公布实测的墙钟时间，不是受控硬件基准。
-
-仓库**没有**记录重复运行方差、token 成本或全套题总耗时。这些列入 §4 的 P0 测量项。
-
-#### 安全与护栏合规
-
-17 题说明没有单独公布安全分数。护栏行为由代码规定，并由当前 pytest 套件覆盖（**65 / 65**）：
-
-| 控制 | 位置 | 约束内容 |
-|---|---|---|
-| 只读 SQL AST 护栏 | `src/dataagent/data/sql_guard.py` | 仅允许单条 `SELECT` / `WITH` 或白名单元数据（`DESCRIBE`、`SHOW …`）。拦截写操作、多语句、`SELECT INTO`、锁表，以及 `read_csv` / `COPY` 等文件或系统函数。按方言包裹 `LIMIT`。 |
-| Impala 元数据规则 | `sql_guard.py`、`skills/impala_dialect.md` | Hive/Impala 方言拒绝裸 `SHOW TABLES`，要求 `SHOW TABLES IN <db>`。手册要求大表用 `SHOW PARTITIONS`，而不是 `SELECT MAX(dt)`。 |
-| JOIN 扇出防护 | `detect_join_fanout_risk`、`runtime.py` | 聚合查询若走单列关联，且画像去重率 `< 0.95`，同一 SQL 签名拦截一次，并提示先预聚合。 |
-| 先验结构 / 历史口径门禁 | `runtime.py` | 业务 SQL 在 `DESCRIBE` 或本体接地之前会被拦截；若存在 `history/`，须先做一次 `rg` 或读取 history/ontology，除非所查表均已认证。 |
-| Python 沙箱 | `src/dataagent/tools/python_runner.py` | AST 禁止 shell、网络、FFI 以及 `eval` / `exec`；环境变量去密钥；默认 60 秒超时；写入限制在 `outputs/`。 |
-| 认证本体写保护 | `sandbox.py`、`ontology/store.py` | Agent 只能写 `ontology/drafts/` 或 `outputs/`。`reviewed` / `certified` YAML 不可覆盖。草稿须通过 schema、体积和反快照校验。 |
-| 工具预算 | `kernel/loop.py`、`config.py` | 默认每轮 40 次工具、25 次业务 SQL、15 次 Python。同一轮内完全相同的只读调用会被短路。 |
-
-这些是工程保证，不是 KramaBench 上测得的攻击成功率。
-
-### 1.3 评测设置与可复现说明
-
-已记录的设置：
-
-- 基准切片：README 列出的全部 **17** 道本地可跑 KramaBench `wildfire` 纯表题。
-- 模型与解码：`deepseek-flash`，`reasoning_effort: max`。
-- 运行时开关：`enforce_schema_grounding=True`。
-- 计分：端到端答案对照已公布基准，并对 `wildfire-hard-18` 另做真实数据核实。
-- 工程验证：`python -m pytest -q`（当前 65 项）。CI 在 Python 3.10、3.11、3.12 上运行该套件。
-
-当前代码树及本文所用 README 历史中**未记录**：
-
-- 17 题实测所用的 KramaBench 原始文件、提示词全文或逐题工具轨迹。
-- 硬件、时区、随机种子、temperature 或重试次数。
-- Token 用量或费用。
-- 当前 `scripts/` 中的自动化离线评测脚本。更早的评测脚本和 `eval-artifacts/` 存在于 `v0.3.0` 之前的树中，已在 `30bb345` 删除。
-
-在评测脚本恢复之前，README 中的 17 题表是题目级数字的依据。复跑需要原始 KramaBench `wildfire` 表、相同模型设置，以及冻结的本体状态（冷启动为空；`wildfire-hard-16` 热启动使用已认证定义）。
-
----
-
-## 2. 基准结果
-
-### 2.1 KramaBench `wildfire` 17 题
+## 结果
 
 | 题目 ID | 难度 | 分析任务 | 基准答案 | DataAgent 输出 | 耗时 | 结果 |
 |---|:---:|---|---|---|---:|:---:|
@@ -130,116 +43,81 @@ KramaBench `wildfire` 考察的是跨表分析题。已公布的 DataAgent 结�
 | `wildfire-hard-18` | Hard | 扑救激进程度与结果关系 | 基准标签反转 | 数据真实关系 | `135.9s` | 数据核实 |
 | `wildfire-hard-20` | Hard | 2008 年导致 90% 受威胁住宅的头部火灾占比 | `4.65%` | `4.65%` | `36.6s` | 通过 |
 
-已公布计分拆分：
+Easy：**5 / 5** 通过且严格命中。Hard：严格 **10 / 12**；计入 `wildfire-hard-18` 后真实正确 **11 / 12**。全套：**15 / 17** 严格，**16 / 17（94.1%）** 真实正确。最快 `wildfire-hard-10` `4.3s`，最慢 `wildfire-hard-18` `135.9s`，均为墙钟时间。没有重复运行方差、token 成本、总耗时。
 
-- Easy：**5 / 5** 通过，且 **5 / 5** 严格命中。
-- Hard：严格命中 **10 / 12**；计入 `wildfire-hard-18` 后真实正确 **11 / 12**。
-- 全套：**15 / 17** 严格命中，**16 / 17（94.1%）** 真实正确。
+两道通过题的输出与印刷基准不完全相同：
 
-### 2.2 冷启动与认证本体对比
+| 题目 | 基准答案 | 输出 | 已公布结果 |
+|---|---|---|---|
+| `wildfire-easy-9` | `-0.0059` | `-0.0053` | 通过 |
+| `wildfire-hard-14` | `0.65` | `0.64` | 通过 |
 
-在 `wildfire-hard-16` 上，改变轨迹的是认证步骤，而不是卡方定义本身：
+这两行没有数值容差，并计入 15 / 17 和 16 / 17。没有存档轨迹时，差值拆不成舍入、过滤或抽取错误。
 
-1. **纯 SQL 基线（`105.7s`，20 次 SQL）。** 没有 Python 沙箱，也没有本体，列联表和检验都要在 SQL 中完成。
-2. **带 Python 的冷启动（`43.7s`，16 次调用，1 次门禁拦截）。** 表结构探查、试探 SQL 和 5 次 Python 仍占主导。先验结构门禁触发 1 次。
-3. **认证本体热启动（`10.5s`，4 次调用，0 次门禁拦截）。** 已认证定义和缓存列签名写入 `<working_state>`。已缓存画像且无缺列漂移的认证表会自动接地，结构门禁不再拦截。已公布热启动路径使用 1 次 SQL 抽取和 1 次 Python 检验。
+## 未命中和字典写反
 
-同一机制实现于 `OntologyIndex.match_query`（认证条目优先）、`project_ontology_context`（2,400 字符预算）以及 `runtime.py` 的自动接地。10× 只在该题上测得，不是全套平均。
+`wildfire-hard-17` 问 NOAA 监测站点平均海拔。基准 `4,830.9`，输出 `3,330.9`，`26.2s`。README 脚注：按去重口径算了 RAWS 观测站表平均海拔（`3,330.9 ft`，2,900 站），与基准站点表不同。
 
----
+SQL 跑通了，数字对 RAWS 母体自洽。失败点是选表：不止一张站点类表时，“NOAA stations” 不够具体。认证本体可写明母体、粒度和海拔列；这次没有该绑定。`OntologyIndex.match_query` 按子串 / 同义词打分，认证指标加 `+3`。`project_ontology_context` 最多留 3 个指标和 5 张表，预算 2,400 字符。两张站点表同时命中时冲突不摊开。
 
-## 3. 错例分类与根因分析
+`wildfire-hard-18` 是字典错误。NOAA `noaa_wildfires_variabledescrip.csv` 将 `dom_strat_ind_75` 的 `0`/`1` 写反（实际 `0` = `Full Suppression`，5,633 行；`1` = `Other`，900 行）。Agent 依据原始字符串列 `dominant_strategy_75_s` 给出真实关系，`135.9s`。计入 16 / 17 真实正确，不计入 15 / 17 严格命中。`join_graph.find_dictionary_tables` 会指向字典表；这题字典才是错的来源，命中后要用原始列值计数核对。
 
-已公布的 17 题实测有 **1 道计分未命中**（`wildfire-hard-17`）和 **1 道标签冲突**（`wildfire-hard-18`）。其余题目通过。下面把这些证据，与代码正在约束、但未改变已公布通过/未命中结果的运行瓶颈分开写。
+## `wildfire-hard-16` 为什么从 105.7s 降到 10.5s
 
-### 3.1 口径与语义歧义
+| 阶段 | 耗时 | 工具调用 | SQL / Python | 门禁拦截 | 结论 |
+|---|---:|---:|:---:|---:|:---:|
+| 基线（纯 SQL、无本体） | `105.7s` | — | 20 SQL / 0 Python | — | `[6.326, 0.787]` |
+| 冷启动（+ Python 沙箱） | `43.7s` | 16 | 10 SQL / 5 Python | 1 | `[6.326, 0.787]` |
+| 热启动（+ 已认证本体） | `10.5s` | 4 | 1 SQL / 1 Python | 0 | `[6.326, 0.787]` |
 
-**计分未命中：`wildfire-hard-17`。**  
-题目：NOAA 监测站点平均海拔。基准 `4,830.9`。DataAgent 输出 `3,330.9`，耗时 `26.2s`。README 脚注写明：Agent 按**去重**口径计算了 **RAWS 观测站表**的平均海拔（`3,330.9 ft`，**2,900** 站），与基准所选站点表不同。
+更早 `30bb345` README 记录过 `105.7s → 59.3s`，SQL `20 → 11`，结果 `[6.3260, 0.7872]`。当前对照以三阶段表为准。
 
-根因（依据该脚注）：
+冷项目上表名还不是已知语义。`enforce_schema_grounding=True` 时，业务 `SELECT` 要等 `DESCRIBE` 或读本体；`history/` 非空时先 `rg` 或读 history/ontology，除非所查表均已认证。之后仍可能抽样、读 join graph、试探关联。每次额外 `DESCRIBE`、失败关联或门禁都是一轮往返。纯 SQL 基线停在 `105.7s` 和 20 次 SQL：列联表和检验都写在 SQL 里，并反复扫表结构。Python 冷启动仍要 `43.7s`、16 次调用和 1 次门禁。
 
-- 当存在不止一张站点类表时，“NOAA stations” 本身不够具体。
-- Agent 选择了一个物理上说得通的粒度（去重后的 RAWS 站），并在该粒度上算出了自洽统计量。
-- 已公布记录没有显示 SQL 执行失败。失败类型是**表 / 母体选择**，属于语义接地错误。
-- 认证本体是预定修复手段：认证后的表或指标定义可以写明站点母体、粒度和海拔列。已公布未命中发生在没有该认证绑定的情况下。
+认证后，`OntologyIndex.match_query` 让认证条目优先，`project_ontology_context` 写入 `<working_state>`，`runtime.py` 在画像已缓存且 `detect_drift` 无缺列时自动接地。结构门禁跳过这些表；所查表均已认证时历史口径门禁也跳过。热启动只用 1 次 SQL 和 1 次 Python：`10.5s`、4 次调用、0 次门禁。卡方定义没变。省下的是扫表结构和试探关联。
 
-**标签冲突：`wildfire-hard-18`。**  
-NOAA `noaa_wildfires_variabledescrip.csv` 将 `dom_strat_ind_75` 的 `0`/`1` 编码写反（实际 `0` = `Full Suppression`，5,633 行；`1` = `Other`，900 行）。DataAgent 没有采信反转字典，而是依据原始字符串列 `dominant_strategy_75_s` 给出真实关系。耗时 `135.9s`，为表中最慢一题。该题计入真实数据正确率，定性为**数据字典错误**，不是 Agent 未命中。它也说明 `join_graph.find_dictionary_tables` 发现的字典表必须对照值分布核验，不能直接采信。
+工作状态钉住所探表结构，提示不要重复 `DESCRIBE`。`kernel/session.py` 压缩折叠大体量结果，但保留钉扎。剩下的冷启动成本主要是首次探查。10× 只在这道题上测得。
 
-**仍然通过的近似命中。**  
-`wildfire-easy-9`（`-0.0059` 对 `-0.0053`）和 `wildfire-hard-14`（`0.65` 对 `0.64`）显示残余的口径或舍入敏感（过滤边界、聚合粒度或展示舍入）。它们没有改变已公布的通过计数。后续评测脚本应记录精确过滤 SQL 和舍入方式，以便给这些差值分类，而不是只标记通过。
+## 17 题表没有单独打分的护栏
 
-### 3.2 冷启动探查耗时
+这些约束写在代码里，由 65 项 pytest 覆盖：
 
-冷项目上，运行时不能把表名直接当成已知语义。手册和门禁会强制走探查回路：
+| 控制 | 位置 | 约束内容 |
+|---|---|---|
+| 只读 SQL AST 护栏 | `src/dataagent/data/sql_guard.py` | 仅单条 `SELECT` / `WITH` 或白名单元数据。拦截写操作、多语句、`SELECT INTO`、锁表、`read_csv` / `COPY`。按方言包裹 `LIMIT`。 |
+| Impala 元数据规则 | `sql_guard.py`、`skills/impala_dialect.md` | 拒绝裸 `SHOW TABLES`，要求 `SHOW TABLES IN <db>`。大表用 `SHOW PARTITIONS`。 |
+| JOIN 扇出防护 | `detect_join_fanout_risk`、`runtime.py` | 单列关联且去重率 `< 0.95` 的聚合，同一签名拦截一次并提示预聚合。 |
+| 先验结构 / 历史口径门禁 | `runtime.py` | 业务 SQL 先 `DESCRIBE` 或读本体；有 `history/` 时先 `rg` 或读 history/ontology，除非所查表均已认证。 |
+| Python 沙箱 | `src/dataagent/tools/python_runner.py` | 禁止 shell、网络、FFI、`eval` / `exec`；去密钥；默认 60 秒；写入限 `outputs/`；超过 100,000 字符拒绝。 |
+| 认证本体写保护 | `sandbox.py`、`ontology/store.py` | 只能写 `ontology/drafts/` 或 `outputs/`。`reviewed` / `certified` 不可覆盖。 |
+| 工具预算 | `kernel/loop.py`、`config.py` | 每轮 40 次工具、25 次业务 SQL、15 次 Python。相同只读调用短路。`read_file` 最多 500 行。 |
 
-1. 对 `ontology/` 与 `history/` 做 `rg`（`history/` 非空时触发历史口径门禁）。
-2. 第一条业务 `SELECT` 之前先 `DESCRIBE` 或 `read_file` 本体（先验结构门禁）。
-3. 必要时抽样、读取 join graph 线索、试探关联。
-4. SQL 抽取后，再用 Python 做卡方等检验。
+这些是工程保证。17 题未命中没有归因于方言缺陷。
 
-这条回路解释了为何 `wildfire-hard-16` 的纯 SQL 基线要 `105.7s` 和 20 次 SQL，以及为何带 Python 的冷启动仍要 `43.7s`、16 次工具调用和 1 次门禁拦截。每一次额外的 `DESCRIBE`、失败关联或门禁拒绝，都是一轮模型往返。
+仍要盯着：`validate_readonly_sql` 先按连接器方言解析，失败再回退通用解析；`wrap_limit` 按方言生成 `LIMIT`。Impala 中文列名需反引号。`detect_join_fanout_risk` 只检查 `SUM` / `AVG` / 非 DISTINCT `COUNT` 的简单单列等值关联，且依赖画像缓存。复合键、非等值关联、未画像表不在范围内。首次拦截一次，再次提交放行。触顶后只能基于已有结果作答。
 
-认证本体会短路该回路：命中的认证表和指标写入 `<working_state>`；缓存画像会自动接地认证表；当所查表均已认证时，跳过历史口径门禁。已公布热启动降到 `10.5s`、4 次工具调用、`1` 次 SQL + `1` 次 Python、0 次门禁拦截。
+正文为空且无工具调用时，`kernel/loop.py` 关掉工具重试一次。DeepSeek 思考模式在 `kernel/llm.py` 把 `max_tokens` 至少提到 16,384。长轮次目前只能看耗时：`wildfire-hard-18` `135.9s`，`wildfire-hard-5` `75.3s`。token 未公布。
 
-工作状态还会钉住所探表结构，提示模型不要重复 `DESCRIBE`。会话压缩会折叠大体量工具结果，但保留这些钉扎。因此剩余冷启动成本主要是**首次探查**，而不是同一会话内反复读同一结构。
+## 接下来准备改的几件事
 
-### 3.3 SQL 方言与执行边界
+1. 把评测脚本放回 `scripts/`：17 题各跑一次 `dataagent ask`，固定 `deepseek-flash`、`reasoning_effort: max`、`enforce_schema_grounding=True`，写出与上表相同的列并对上会话 JSONL。`runtime.py` 已记 `certified_hits`。同时记下工具调用、门禁、SQL / Python 次数、耗时拆分和 token。
 
-17 题表没有把任何未命中归因于方言缺陷。生产连接器仍有评测应持续观察的方言与执行边界：
+2. 发版检查：冻结 17 题真实正确率下降；`wildfire-hard-17` 无本体绑定仍选 RAWS 表；`wildfire-hard-16` 热启动超出 `10.5s` / 4 次调用。pytest 查护栏；在线评测单独跑需凭证。
 
-- **DuckDB 与 Impala / Hive。** `sql_guard.validate_readonly_sql` 先按连接器方言解析，失败再回退通用解析。`wrap_limit` 按方言生成 `LIMIT`。Impala 拒绝裸 `SHOW TABLES`；中文列名需反引号，不能用双引号（`skills/impala_dialect.md`）。
-- **JOIN 扇出。** `detect_join_fanout_risk` 只检查聚合查询中的简单单列等值关联（`SUM` / `AVG` / 非 DISTINCT 的 `COUNT`），且依赖画像缓存。复合键、非等值关联和未画像表不在该检查范围内。首次命中拦截一次，再次提交会放行。
-- **工具参数与预算。** `run_sql` 必须提供 `sql`；`read_file` 单次最多 500 行；`run_python` 拒绝超过 100,000 字符的代码，默认 60 秒超时。业务 SQL 有上限（默认每轮 25 次，不含元数据）。触顶后只能基于已有结果作答。
-- **结构接地与探查。** 过早的业务 `SELECT` 会在 `DESCRIBE` 或读取本体之前被拦截。这是有意设计，也是冷启动轨迹里出现门禁拦截的原因（已公布的 `wildfire-hard-16` 冷启动为 1 次）。
+3. 给 `wildfire-hard-17` 认证站点定义，写明海拔母体，并记下 RAWS 表是另一粒度（2,900 站）。用现有 `grain`、`population`、`invariants`（`domain` / `lineage`）。改 `OntologyIndex.match_query`，两张站点表同时命中时都投影。
 
-这些是数仓使用中的运行风险，不是额外的 KramaBench 未命中。
+4. `wildfire-hard-18` 这类字典冲突，核对后的编码写成认证 `domain` 公理。`find_dictionary_tables` 命中后先做值计数。
 
-### 3.4 模型输出与格式波动
+5. `run_sql` 报错时，把方言（`duckdb` vs `hive`）、`skills/impala_dialect.md` 和扇出改写提示送回下一次调用。`sql_guard.py` 仍是硬停止。
 
-已公布表格按抽取后的答案计分，而不是按模型原文。运行时已把两类格式失败当作一等问题处理：
+6. 会话开始时对认证表跑 `OntologyIndex.detect_drift`；缺列时跳过热启动捷径。
 
-- **长推理后最终正文为空。** 若助手消息没有工具调用且正文为空，`kernel/loop.py` 会在关闭工具的情况下重试一次，并要求给出简短结论。代码中的重试说明将空正文归因于思考过程耗尽输出长度。DeepSeek 思考模式还会在 `kernel/llm.py` 中把 `max_tokens` 至少提升到 16,384。
-- **答案呈现与基准。** 若干通过行是标签（`Lightning`、`No`、`Wyoming`）或已舍入数字（`$2,065.1`、`4.65%`）。`wildfire-easy-9` 与 `wildfire-hard-14` 表明，步骤正确仍可能打印出邻近数字。没有存档轨迹时，这些差值无法拆成舍入、过滤或抽取错误。
+7. 会话外要用的数字，先用第二条计划重算（备选表、去重粒度，或 SQL vs Python），一致后再标已核实。`wildfire-hard-17` 缺这一步：两个站点母体、两个均值。
 
-推理冗长可从耗时间接看到：`wildfire-hard-18` 在对照字典与原始编码时用了 `135.9s`；`wildfire-hard-5` 计算跨年 NOAA−NIFC 差值用了 `75.3s`。仓库没有公布这些轮次的 token 数。
+8. 给 `wildfire-easy-9`、`wildfire-hard-14` 记下过滤 SQL 和舍入方式。
 
----
+更便宜的模型路由先不做。没有轨迹时，分不清耗时下降来自少探表或解码变弱。
 
-## 4. 工程改进路线
+## 不声称的内容
 
-优先级对应上述分类和现有模块。下列各项均未声称已经完成。
-
-### P0 — 先把每次运行测清楚，再设回归门禁
-
-对应：17 题实测缺少轨迹；没有 token 或本体命中指标；当前 CI 只跑 pytest。
-
-1. **自动化离线评测脚本。** 恢复脚本，加载 17 道 KramaBench `wildfire` 题，每题调用一次 `dataagent ask`（或运行时 `ask` 路径），抽取答案，并写出与 §2.1 相同列的机器可读结果表。固定模型名、`reasoning_effort` 和 `enforce_schema_grounding`。
-2. **结构化轨迹日志。** 按题持久化：工具调用、门禁拦截、SQL / Python 次数、耗时拆分（模型 vs 工具）、若供应商返回则记录 token，以及本体命中率（`runtime.py` 已计算 `certified_hits`）。会话 JSONL 已经存在；评测脚本应把它与得分行关联。
-3. **回归门禁。** 若冻结的 17 题真实正确率下降，或 `wildfire-hard-17` 在没有明确本体绑定的情况下仍选择 RAWS 表，或 `wildfire-hard-16` 热启动超出已记录预算，则让 CI 或发版检查失败。pytest 继续作为护栏门禁；在线评测作为单独的、需凭证的任务。
-
-### P1 — 正确率与语义接地
-
-对应：§3.1 的未命中与字典冲突；当前检索和 SQL 修复的限度。
-
-1. **本体检索排序。** `OntologyIndex.match_query` 目前按子串 / 同义词打分，认证指标加 `+3`，投影时最多保留 3 个指标和 5 张表。应按问题意图（站点海拔 vs 火灾发生）、粒度和认证母体排序；当两张站点表同时命中时，把竞争表一并列出。
-2. **在认证本体中写入消歧与反例。** 对 `wildfire-hard-17`，认证后的站点定义应写明海拔母体是哪张表，以及 RAWS 观测站表是另一粒度（已公布未命中中为 `2,900` 站）。使用现有字段（`grain`、`population`、类型为 `domain` / `lineage` 的 `invariants`），不新增存储。像 `wildfire-hard-18` 这样与值计数冲突的字典表，应在人工认证后记为 `domain` 公理。
-3. **方言感知的 SQL 自修复。** 当 `run_sql` 返回护栏或引擎错误时，把方言（`duckdb` vs `hive`）、`skills/impala_dialect.md` 中的 Impala 规则，以及扇出改写提示送回下一次工具调用。AST 护栏仍是硬停止；修复是重试策略，不是绕过。
-
-### P2 — 耗时与生产可靠性
-
-对应：§3.2 冷启动成本；§3.3 数仓边界；§3.4 高风险答案。
-
-1. **分层模型路由。** 表清单、`DESCRIBE` 和认证本体命中走更便宜 / 更快的设置；多表统计以及类似 `wildfire-hard-18` 的冲突核验保留 `reasoning_effort: max`。路由必须记日志，以便把正确率回退归因到具体路径。
-2. **表结构漂移的主动校验。** `OntologyIndex.detect_drift` 已比较本体列与物理画像，并在认证列缺失时跳过自动接地。应在会话开始时对认证表做该检查，而不是只在命中之后；指纹过期时阻断热启动捷径。
-3. **高风险查询的自洽核验。** 对风控、财务或对外报送数字，用第二条计划（备选表、去重粒度，或 SQL vs Python）重算，一致后才标记为已核实。`wildfire-hard-17` 就是模板：两个站点母体、两个均值、缺少一致性检查。
-
----
-
-## 5. 本评测不声称的内容
-
-- 不声称 Pass@k、多随机种子平均，或其他 KramaBench 领域的结果。
-- 不声称 10× 适用于每一道题；已公布的 10× 路径是 `wildfire-hard-16`。
-- 不把 pytest 通过等同于 KramaBench 正确率。65 项测试锁定的是护栏、本体、连接器和 Web API。
-- 不为单题编造工具轨迹。README 只记录最终答案和耗时的地方，分析保持在该粒度。
+不声称 Pass@k、多随机种子平均或其他 KramaBench 领域结果。10× 只对应 `wildfire-hard-16`。pytest 通过不等于 KramaBench 正确率。README 只记最终答案和耗时处，笔记保持该粒度。
