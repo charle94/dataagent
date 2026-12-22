@@ -12,6 +12,7 @@ build/
 # Secrets & Credentials (NEVER commit)
 .env
 .env.*
+!.env.example
 .dataagent/
 *.keytab
 *.pem

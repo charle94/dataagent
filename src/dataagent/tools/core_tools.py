@@ -1,4 +1,4 @@
-"""Minimalist 4 atomic tools: run_sql, rg, read_file, write_file."""
+"""5 atomic tools: run_sql, run_python, rg, read_file, write_file."""
 
 from __future__ import annotations
 

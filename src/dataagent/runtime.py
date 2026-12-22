@@ -1,4 +1,4 @@
-"""Assemble the pi-agent-core style DataAgent with 4 atomic tools and OGDA-inspired guardrails."""
+"""Assemble the pi-agent-core style DataAgent with 5 atomic tools and OGDA-inspired guardrails."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ _ONTOLOGY_METRIC_RE = re.compile(r"(?:^|/)ontology/drafts/metric_(.+)\.ya?ml$", 
 
 
 class DataAgent:
-    """High-level runtime wiring connector, 4 atomic tools, hooks, and multi-turn session."""
+    """High-level runtime wiring connector, 5 atomic tools, hooks, and multi-turn session."""
 
     def __init__(
         self,
